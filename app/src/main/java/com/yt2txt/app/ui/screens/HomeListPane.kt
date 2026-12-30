@@ -1,7 +1,11 @@
 package com.yt2txt.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,15 +26,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewSidebar
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -43,15 +53,22 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -65,7 +82,7 @@ import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.TabularTimestampStyle
 import com.yt2txt.app.worker.ActiveJobUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeListPane(
     documents: List<TranscriptDocumentEntity>,
@@ -78,6 +95,8 @@ fun HomeListPane(
     onCycleLayoutMode: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectDocument: (String) -> Unit,
+    onDeleteDocument: (String) -> Unit,
+    onDeleteDocuments: (Set<String>) -> Unit,
     onRecordVoice: () -> Unit,
     onOpenFile: () -> Unit,
     onPasteUrl: () -> Unit,
@@ -86,53 +105,149 @@ fun HomeListPane(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showNewSheet by rememberSaveable { mutableStateOf(false) }
 
+    var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedForDelete by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingSwipeDeleteDoc by remember { mutableStateOf<TranscriptDocumentEntity?>(null) }
+
+    val selectedSet = remember(selectedForDelete) { selectedForDelete.toSet() }
+
+    // Prune selection if underlying list changes
+    LaunchedEffect(documents) {
+        if (isSelectionMode) {
+            val existingIds = documents.map { it.id }.toSet()
+            val kept = selectedForDelete.filter { it in existingIds }
+            if (kept.size != selectedForDelete.size) {
+                selectedForDelete = kept
+            }
+            if (documents.isEmpty()) {
+                isSelectionMode = false
+                selectedForDelete = emptyList()
+            }
+        }
+    }
+
+    val exitSelectionMode = {
+        isSelectionMode = false
+        selectedForDelete = emptyList()
+    }
+
+    val toggleItemSelection: (String) -> Unit = { id ->
+        selectedForDelete = if (id in selectedSet) {
+            selectedForDelete - id
+        } else {
+            selectedForDelete + id
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        exitSelectionMode()
+    }
+
     Scaffold(
         modifier = modifier.imePadding(),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Записи",
-                        modifier = Modifier.semantics { heading() }
-                    )
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            if (showSearch) {
-                                showSearch = false
-                                onSearchChange("")
-                            } else {
-                                showSearch = true
+            if (isSelectionMode) {
+                val allSelected = documents.isNotEmpty() && selectedSet.size == documents.size
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = exitSelectionMode) {
+                            Icon(Icons.Default.Close, contentDescription = "Вийти з вибору")
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "Вибрано: ${selectedSet.size}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                selectedForDelete = if (allSelected) {
+                                    emptyList()
+                                } else {
+                                    documents.map { it.id }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = if (allSelected) "Зняти вибір з усіх" else "Вибрати всі"
+                            )
+                        }
+                        IconButton(
+                            onClick = { showBulkDeleteConfirm = true },
+                            enabled = selectedSet.isNotEmpty()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Видалити вибрані записи"
+                            )
+                        }
+                    }
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = "Записи",
+                            modifier = Modifier.semantics { heading() }
+                        )
+                    },
+                    actions = {
+                        if (documents.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    isSelectionMode = true
+                                    selectedForDelete = emptyList()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Checklist,
+                                    contentDescription = "Вибрати записи для видалення"
+                                )
                             }
                         }
-                    ) {
-                        Icon(
-                            imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = if (showSearch) "Закрити пошук" else "Пошук по записах"
-                        )
-                    }
-                    IconButton(onClick = onCycleLayoutMode) {
-                        Icon(
-                            imageVector = if (isDualPaneActive) Icons.Default.ViewSidebar else Icons.Default.ViewAgenda,
-                            contentDescription = when (layoutMode) {
-                                FoldableLayoutMode.AUTO -> "Режим екрана: Авто (Pixel Fold)"
-                                FoldableLayoutMode.COMPACT_SINGLE -> "Режим екрана: Складений (одна панель)"
-                                FoldableLayoutMode.FOLD_DUAL_PANE -> "Режим екрана: Розкладений (дві панелі)"
+                        IconButton(
+                            onClick = {
+                                if (showSearch) {
+                                    showSearch = false
+                                    onSearchChange("")
+                                } else {
+                                    showSearch = true
+                                }
                             }
-                        )
+                        ) {
+                            Icon(
+                                imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = if (showSearch) "Закрити пошук" else "Пошук по записах"
+                            )
+                        }
+                        IconButton(onClick = onCycleLayoutMode) {
+                            Icon(
+                                imageVector = if (isDualPaneActive) Icons.Default.ViewSidebar else Icons.Default.ViewAgenda,
+                                contentDescription = when (layoutMode) {
+                                    FoldableLayoutMode.AUTO -> "Режим екрана: Авто (Pixel Fold)"
+                                    FoldableLayoutMode.COMPACT_SINGLE -> "Режим екрана: Складений (одна панель)"
+                                    FoldableLayoutMode.FOLD_DUAL_PANE -> "Режим екрана: Розкладений (дві панелі)"
+                                }
+                            )
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Налаштування"
+                            )
+                        }
                     }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Налаштування"
-                        )
-                    }
-                }
-            )
+                )
+            }
         },
         floatingActionButton = {
-            if (documents.isNotEmpty()) {
+            if (documents.isNotEmpty() && !isSelectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = { showNewSheet = true },
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
@@ -146,7 +261,7 @@ fun HomeListPane(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (showSearch) {
+            if (showSearch && !isSelectionMode) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = onSearchChange,
@@ -165,7 +280,7 @@ fun HomeListPane(
                 )
             }
 
-            if (activeJob.isRunning && activeJob.documentId != null) {
+            if (activeJob.isRunning && activeJob.documentId != null && !isSelectionMode) {
                 ActiveJobBanner(
                     job = activeJob,
                     onClick = { onSelectDocument(activeJob.documentId) },
@@ -202,15 +317,132 @@ fun HomeListPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(documents, key = { it.id }) { doc ->
-                        DocumentListCard(
-                            doc = doc,
-                            selected = isDualPaneActive && doc.id == selectedDocumentId,
-                            onClick = { onSelectDocument(doc.id) }
+                        val isChecked = doc.id in selectedSet
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { target ->
+                                if (!isSelectionMode &&
+                                    (target == SwipeToDismissBoxValue.StartToEnd || target == SwipeToDismissBoxValue.EndToStart)
+                                ) {
+                                    pendingSwipeDeleteDoc = doc
+                                }
+                                // Keep card anchored until confirmed so accidental swipe never loses data
+                                false
+                            }
                         )
+
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = !isSelectionMode,
+                            enableDismissFromEndToStart = !isSelectionMode,
+                            backgroundContent = {
+                                val alignment = when (dismissState.dismissDirection) {
+                                    SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                                    else -> Alignment.CenterEnd
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.errorContainer)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = alignment
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Видалити запис",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        Text(
+                                            text = "Видалити",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            DocumentListCard(
+                                doc = doc,
+                                selected = isDualPaneActive && !isSelectionMode && doc.id == selectedDocumentId,
+                                isSelectionMode = isSelectionMode,
+                                isChecked = isChecked,
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        toggleItemSelection(doc.id)
+                                    } else {
+                                        onSelectDocument(doc.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isSelectionMode) {
+                                        isSelectionMode = true
+                                        selectedForDelete = listOf(doc.id)
+                                    } else {
+                                        toggleItemSelection(doc.id)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    pendingSwipeDeleteDoc?.let { targetDoc ->
+        AlertDialog(
+            onDismissRequest = { pendingSwipeDeleteDoc = null },
+            title = { Text("Видалити запис?") },
+            text = {
+                Text(
+                    "Запис «${targetDoc.title}», його розшифровку, переклад та приватну копію аудіо буде видалено. " +
+                        "Оригінальний файл користувача поза застосунком не змінюється."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = targetDoc.id
+                        pendingSwipeDeleteDoc = null
+                        onDeleteDocument(id)
+                    }
+                ) { Text("Видалити") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSwipeDeleteDoc = null }) { Text("Скасувати") }
+            }
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        val count = selectedSet.size
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = { Text("Видалити вибрані записи ($count)?") },
+            text = {
+                Text(
+                    "Обрані записи ($count), їхні розшифровки, переклади та приватні копії аудіо буде видалено назавжди. " +
+                        "Оригінальні файли користувача поза застосунком залишаться недоторканими."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = selectedSet
+                        showBulkDeleteConfirm = false
+                        exitSelectionMode()
+                        onDeleteDocuments(toDelete)
+                    }
+                ) { Text("Видалити ($count)") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Скасувати") }
+            }
+        )
     }
 
     if (showNewSheet) {
@@ -393,84 +625,108 @@ private fun PrimarySourceActionCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentListCard(
     doc: TranscriptDocumentEntity,
     selected: Boolean,
-    onClick: () -> Unit
+    isSelectionMode: Boolean,
+    isChecked: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
-    val border = if (selected) {
+    val highlighted = selected || isChecked
+    val border = if (highlighted) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
     } else {
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
     Card(
-        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         border = border,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) {
+            containerColor = if (highlighted) {
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
             } else {
                 MaterialTheme.colorScheme.surface
             }
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = doc.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isChecked,
+                    onCheckedChange = { onClick() }
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                StatusBadge(doc.status)
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val langCode = doc.detectedLanguage ?: doc.requestedLanguage
-                Text(
-                    text = languageDisplayLabel(langCode),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (doc.durationMs > 0L) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = TranscriptSegmenter.formatDisplayTime(doc.durationMs),
-                        style = TabularTimestampStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    StatusBadge(doc.status)
                 }
-                if (doc.translationStatus == "COMPLETED") {
-                    Text(
-                        text = "• UK переклад",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
-                }
-            }
-            val line = doc.stageMessage?.takeIf { it.isNotBlank() }
-                ?: doc.previewLine.takeIf { it.isNotBlank() }
-                ?: doc.errorMessage.orEmpty()
-            if (line.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = line,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val langCode = doc.detectedLanguage ?: doc.requestedLanguage
+                    Text(
+                        text = languageDisplayLabel(langCode),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (doc.durationMs > 0L) {
+                        Text(
+                            text = TranscriptSegmenter.formatDisplayTime(doc.durationMs),
+                            style = TabularTimestampStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (doc.translationStatus == "COMPLETED") {
+                        Text(
+                            text = "• UK переклад",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
+                val line = doc.stageMessage?.takeIf { it.isNotBlank() }
+                    ?: doc.previewLine.takeIf { it.isNotBlank() }
+                    ?: doc.errorMessage.orEmpty()
+                if (line.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

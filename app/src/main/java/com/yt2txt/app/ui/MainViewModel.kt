@@ -505,12 +505,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteDocument(documentId: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            if (activeJob.value.isRunning && activeJob.value.documentId == documentId) {
+                orchestrator.cancelActiveJob()
+            }
             if (_selectedDocumentId.value == documentId) {
                 _selectedDocumentId.value = null
                 _destination.value = DetailDestination.EMPTY
             }
             repository.deleteDocumentCompletely(documentId)
             emitSnackbar("Запис видалено.")
+        }
+    }
+
+    fun deleteDocuments(documentIds: Set<String>) {
+        if (documentIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (activeJob.value.isRunning && activeJob.value.documentId in documentIds) {
+                orchestrator.cancelActiveJob()
+            }
+            if (_selectedDocumentId.value in documentIds) {
+                _selectedDocumentId.value = null
+                _destination.value = DetailDestination.EMPTY
+            }
+            for (id in documentIds) {
+                repository.deleteDocumentCompletely(id)
+            }
+            emitSnackbar("Видалено записів: ${documentIds.size}.")
         }
     }
 
