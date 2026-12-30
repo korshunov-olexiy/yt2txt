@@ -3,13 +3,10 @@ package com.yt2txt.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,9 +17,12 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PauseCircleOutline
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yt2txt.app.data.db.DocumentStatus
 
@@ -72,17 +73,19 @@ fun StatusBadge(statusName: String, modifier: Modifier = Modifier) {
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         ) {
             Icon(
                 imageVector = style.icon,
                 contentDescription = null,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(13.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = style.label,
-                style = MaterialTheme.typography.labelMedium
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -97,7 +100,42 @@ fun languageDisplayLabel(code: String?): String = when (code?.lowercase()) {
     else -> code.uppercase()
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Shared single-row segmented control used consistently across the whole app.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun <T> CompactSegmentedOptionRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+        options.forEachIndexed { idx, (value, label) ->
+            SegmentedButton(
+                selected = selected == value,
+                onClick = { onSelect(value) },
+                enabled = enabled,
+                shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            )
+        }
+    }
+}
+
+/**
+ * Unified compact single-row language selector (`Авто | Укр | Eng | Рус`).
+ * Zero wrapping and zero off-screen clipping on both folded and unfolded Pixel Fold.
+ */
 @Composable
 fun LanguageSelectorRow(
     selectedLanguage: String,
@@ -107,30 +145,16 @@ fun LanguageSelectorRow(
 ) {
     val options = buildList {
         if (includeAuto) add("auto" to "Авто")
-        add("uk" to "Українська")
-        add("en" to "Англійська")
-        add("ru" to "Російська")
+        add("uk" to "Укр")
+        add("en" to "Eng")
+        add("ru" to "Рус")
     }
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        options.forEach { (code, label) ->
-            FilterChip(
-                selected = selectedLanguage.equals(code, ignoreCase = true),
-                onClick = { onSelect(code) },
-                label = {
-                    Text(
-                        text = label,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            )
-        }
-    }
+    CompactSegmentedOptionRow(
+        options = options,
+        selected = selectedLanguage.lowercase(),
+        onSelect = onSelect,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -144,7 +168,7 @@ fun LiveLevelMeter(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(56.dp)
             .background(trackColor, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .semantics {

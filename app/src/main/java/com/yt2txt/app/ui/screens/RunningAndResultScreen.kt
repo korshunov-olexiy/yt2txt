@@ -841,42 +841,17 @@ fun DocumentControlsLeftPane(
                 )
             }
 
-            // View mode switcher
+            // View mode switcher (unified compact segmented control)
             Text("Режим тексту", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = viewState.selectedTab == ResultTab.ORIGINAL,
-                    onClick = { viewState.selectedTab = ResultTab.ORIGINAL },
-                    label = { Text("Оригінал", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.heightIn(min = 44.dp)
-                )
-                FilterChip(
-                    selected = viewState.selectedTab == ResultTab.TRANSLATION,
-                    onClick = { viewState.selectedTab = ResultTab.TRANSLATION },
-                    enabled = hasTranslation,
-                    label = { Text("Переклад", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.heightIn(min = 44.dp)
-                )
-                if (hasSummary) {
-                    FilterChip(
-                        selected = viewState.selectedTab == ResultTab.SUMMARY,
-                        onClick = { viewState.selectedTab = ResultTab.SUMMARY },
-                        label = { Text("Конспект", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.heightIn(min = 44.dp)
-                    )
-                }
-                if (hasProofread && viewState.selectedTab == ResultTab.ORIGINAL) {
-                    FilterChip(
-                        selected = viewState.useProofread,
-                        onClick = { viewState.useProofread = !viewState.useProofread },
-                        label = { Text("Виправлений", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.heightIn(min = 44.dp)
-                    )
-                }
-            }
+            CompactModeSegmentedBar(
+                selectedTab = viewState.selectedTab,
+                hasTranslation = hasTranslation,
+                hasSummary = hasSummary,
+                hasProofread = hasProofread,
+                useProofread = viewState.useProofread,
+                onSelectTab = { viewState.selectedTab = it },
+                onToggleProofread = { viewState.useProofread = !viewState.useProofread }
+            )
 
             // Search inside transcript
             InlineSearchBar(

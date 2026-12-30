@@ -1,21 +1,20 @@
 package com.yt2txt.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,12 +34,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -53,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yt2txt.app.asr.TranscriptSegmenter
 import com.yt2txt.app.service.RecordingPhase
@@ -63,7 +59,7 @@ import com.yt2txt.app.ui.components.LanguageSelectorRow
 import com.yt2txt.app.ui.components.LiveLevelMeter
 import com.yt2txt.app.ui.theme.TabularTimerStyle
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrepareVoiceScreen(
     recordingState: RecordingState,
@@ -100,6 +96,11 @@ fun PrepareVoiceScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                         }
                     }
+                },
+                actions = {
+                    IconButton(onClick = onOpenLocalFileFallback) {
+                        Icon(Icons.Default.AudioFile, contentDescription = "Відкрити локальний файл")
+                    }
                 }
             )
         }
@@ -108,30 +109,111 @@ fun PrepareVoiceScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Мова розпізнавання",
-                style = MaterialTheme.typography.titleMedium
-            )
+            // Unified compact top controls
             LanguageSelectorRow(
                 selectedLanguage = selectedLanguage,
                 onSelect = onLanguageSelected,
                 includeAuto = true
             )
 
+            when (recordingState.phase) {
+                RecordingPhase.IDLE, RecordingPhase.ERROR -> {
+                    Button(
+                        onClick = onRequestMicAndStart,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Почати запис", maxLines = 1, softWrap = false)
+                    }
+                }
+                RecordingPhase.RECORDING -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onPause,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Пауза", maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = onFinish,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Завершити", maxLines = 1, softWrap = false)
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Скасувати запис")
+                        }
+                    }
+                }
+                RecordingPhase.PAUSED -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onResume,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Далі", maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = onFinish,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Розпізнати", maxLines = 1, softWrap = false)
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Скасувати запис")
+                        }
+                    }
+                }
+                RecordingPhase.FINISHED -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+                }
+            }
+
+            // Compact recording monitor card
             Card(
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = TranscriptSegmenter.formatDisplayTime(recordingState.elapsedMs),
@@ -146,7 +228,7 @@ fun PrepareVoiceScreen(
                             RecordingPhase.FINISHED -> "Завершення…"
                             RecordingPhase.IDLE -> "Готово до запису"
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     LiveLevelMeter(
@@ -157,118 +239,24 @@ fun PrepareVoiceScreen(
                     recordingState.warningMessage?.let { warn ->
                         Text(
                             text = warn,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
                     }
                     recordingState.errorMessage?.let { err ->
                         Text(
                             text = err,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
                     }
                     if (!hasMicPermission && !micPermissionDeniedMessage.isNullOrBlank()) {
                         Text(
                             text = micPermissionDeniedMessage,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
-                        OutlinedButton(
-                            onClick = onOpenLocalFileFallback,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.AudioFile, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Відкрити локальний файл")
-                        }
                     }
-                }
-            }
-
-            when (recordingState.phase) {
-                RecordingPhase.IDLE, RecordingPhase.ERROR -> {
-                    Button(
-                        onClick = onRequestMicAndStart,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Почати запис")
-                    }
-                }
-                RecordingPhase.RECORDING -> {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = onPause,
-                            modifier = Modifier.heightIn(min = 52.dp)
-                        ) {
-                            Icon(Icons.Default.Pause, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Пауза", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = onFinish,
-                            modifier = Modifier.heightIn(min = 52.dp)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Завершити", maxLines = 1, softWrap = false)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Скасувати запис", maxLines = 1, softWrap = false)
-                    }
-                }
-                RecordingPhase.PAUSED -> {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = onResume,
-                            modifier = Modifier.heightIn(min = 52.dp)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Продовжити", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = onFinish,
-                            modifier = Modifier.heightIn(min = 52.dp)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Розпізнати", maxLines = 1, softWrap = false)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Скасувати запис", maxLines = 1, softWrap = false)
-                    }
-                }
-                RecordingPhase.FINISHED -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
@@ -303,59 +291,83 @@ fun PrepareFileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (draft.isImporting) {
-                CircularProgressIndicator()
-                Text("Підготовка вибраного файлу…", style = MaterialTheme.typography.bodyLarge)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    Text("Підготовка вибраного файлу…", style = MaterialTheme.typography.bodyMedium)
+                }
             } else {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Джерело", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        Text(
-                            text = draft.source?.displayName ?: "Файл не вибрано",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        draft.source?.copiedReason?.let { note ->
-                            Text(
-                                text = note,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                draft.error?.let { err ->
-                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                }
-
-                Text("Мова запису", style = MaterialTheme.typography.titleMedium)
+                // Unified compact top controls matching PrepareUrlScreen
                 LanguageSelectorRow(
                     selectedLanguage = draft.selectedLanguage,
                     onSelect = onLanguageSelected,
                     includeAuto = true
                 )
 
-                Button(
-                    onClick = onStartTranscribe,
-                    enabled = draft.source != null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Розпізнати")
+                    Button(
+                        onClick = onStartTranscribe,
+                        enabled = draft.source != null,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Розпізнати", maxLines = 1, softWrap = false)
+                    }
+                    FilledTonalButton(
+                        onClick = onChooseAnotherFile,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Інший файл", maxLines = 1, softWrap = false)
+                    }
                 }
 
-                OutlinedButton(
-                    onClick = onChooseAnotherFile,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                draft.error?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Вибрати інший файл")
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Вибране джерело",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = draft.source?.displayName ?: "Файл не вибрано",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        draft.source?.copiedReason?.let { note ->
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -377,7 +389,6 @@ fun PrepareUrlScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     val validCount = draft.validUrls.size
-    val langOptions = listOf("auto" to "Авто", "uk" to "Укр", "en" to "Eng", "ru" to "Рус")
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -409,7 +420,7 @@ fun PrepareUrlScreen(
             if (draft.fromShareIntent) {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -421,16 +432,11 @@ fun PrepareUrlScreen(
             }
 
             // Compact top controls (ALWAYS visible above the keyboard!)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                langOptions.forEachIndexed { idx, (code, label) ->
-                    SegmentedButton(
-                        selected = draft.selectedLanguage.equals(code, ignoreCase = true),
-                        onClick = { onLanguageSelected(code) },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = langOptions.size),
-                        label = { Text(label, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
+            LanguageSelectorRow(
+                selectedLanguage = draft.selectedLanguage,
+                onSelect = onLanguageSelected,
+                includeAuto = true
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
