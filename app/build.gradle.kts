@@ -77,6 +77,7 @@ android {
         jniLibs {
             // Required by youtubedl-android so bundled Python runtime executes from nativeLibraryDir
             useLegacyPackaging = true
+            keepDebugSymbols += setOf("**/libpython.zip.so", "**/libytdlp.zip.so")
         }
         resources {
             excludes += setOf(

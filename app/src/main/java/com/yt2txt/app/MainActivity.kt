@@ -338,6 +338,7 @@ private fun Yt2TxtAppRoot(
                         prepareFile = prepareFile,
                         prepareUrl = prepareUrl,
                         geminiSettings = geminiSettings,
+                        ytDlpState = ytDlpState,
                         layoutMode = layoutMode,
                         themePref = themePref,
                         hasMicPermission = hasMicPermission,
