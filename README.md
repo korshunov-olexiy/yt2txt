@@ -16,7 +16,7 @@ YT2TXT перетворює запис голосу з мікрофона, ло�
 - `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, ABI: `arm64-v8a`
 - Gradle Wrapper `8.11.1`, AGP `8.7.3`, Kotlin `2.1.0`, KSP `2.1.0-1.0.29`
 - JDK `21`, Android NDK `27.2.12479018`, CMake `3.22.1`, Rust `stable` (`aarch64-linux-android`)
-- YouTube-адаптер: `NewPipeExtractor v0.27.2` (GPL-3.0-or-later, лише відкриті аудіодоріжки, без плейлистів і без обходу DRM/авторизації)
+- YouTube-адаптер: `NewPipeExtractor v0.26.5` (GPL-3.0-or-later, лише відкриті аудіодоріжки, без плейлистів і без обходу DRM/авторизації)
 
 ## Повторна збірка
 
