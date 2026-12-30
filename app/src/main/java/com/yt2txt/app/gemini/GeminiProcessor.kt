@@ -166,13 +166,18 @@ class GeminiProcessor(
         }
 
         private fun stripMarkdownFence(raw: String): String {
-            val t = raw.trim()
+            var t = raw.trim()
             if (t.startsWith("```")) {
                 val firstNl = t.indexOf('\n')
                 val lastFence = t.lastIndexOf("```")
                 if (firstNl > 0 && lastFence > firstNl) {
-                    return t.substring(firstNl + 1, lastFence).trim()
+                    t = t.substring(firstNl + 1, lastFence).trim()
                 }
+            }
+            val firstBrace = t.indexOf('{')
+            val lastBrace = t.lastIndexOf('}')
+            if (firstBrace >= 0 && lastBrace > firstBrace) {
+                return t.substring(firstBrace, lastBrace + 1).trim()
             }
             return t
         }
@@ -381,20 +386,38 @@ class GeminiProcessor(
             PROOFREAD_INSTRUCTION
         }
 
-        val schema = if (request.model.supportsStructuredJson) SEGMENTS_RESPONSE_SCHEMA else null
+        var activeSchema: JsonObject? = if (request.model.supportsStructuredJson) SEGMENTS_RESPONSE_SCHEMA else null
 
         var lastValidationError: Throwable? = null
         val attemptsForSingle = if (batch.size == 1) 2 else 1
 
         for (attempt in 1..attemptsForSingle) {
-            val outcome = callWithTransientRetry {
-                apiClient.generateContent(
-                    apiKey = apiKey,
-                    modelResourceName = request.model.name,
-                    systemInstruction = instruction,
-                    userContent = payloadJson,
-                    responseJsonSchema = schema
-                )
+            val outcome = try {
+                callWithTransientRetry {
+                    apiClient.generateContent(
+                        apiKey = apiKey,
+                        modelResourceName = request.model.name,
+                        systemInstruction = instruction,
+                        userContent = payloadJson,
+                        responseJsonSchema = activeSchema
+                    )
+                }
+            } catch (e: GeminiApiError.BadResponse) {
+                if (activeSchema != null && e.message?.contains("HTTP 400") == true) {
+                    // Fallback gracefully if a specific Gemini model variant rejects responseSchema
+                    activeSchema = null
+                    callWithTransientRetry {
+                        apiClient.generateContent(
+                            apiKey = apiKey,
+                            modelResourceName = request.model.name,
+                            systemInstruction = instruction,
+                            userContent = payloadJson,
+                            responseJsonSchema = null
+                        )
+                    }
+                } else {
+                    throw e
+                }
             }
 
             if (outcome.finishReason == "MAX_TOKENS") {

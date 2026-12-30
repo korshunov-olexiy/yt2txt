@@ -31,11 +31,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,6 +90,13 @@ class JobOrchestrator(
 
     fun cancelActiveJob() {
         cancelFlag.set(true)
+        val prev = _activeJob.value
+        if (prev.isRunning) {
+            _activeJob.value = prev.copy(
+                stageLabel = "Скасування…",
+                progress = null
+            )
+        }
         currentJob?.cancel()
         TranscriptionForegroundService.stop(context)
     }
@@ -542,46 +551,52 @@ class JobOrchestrator(
                 )
                 block()
             } catch (_: CancellationException) {
-                val existing = repository.getDocument(docId)
-                if (existing != null) {
-                    val hasCues = repository.getCues(docId).isNotEmpty()
-                    repository.upsertDocument(
-                        existing.copy(
-                            status = if (hasCues) DocumentStatus.READY.name else DocumentStatus.CANCELLED.name,
-                            stageMessage = null,
-                            errorMessage = "Задачу скасовано користувачем.",
-                            updatedAtMs = System.currentTimeMillis()
+                withContext(NonCancellable) {
+                    val existing = repository.getDocument(docId)
+                    if (existing != null) {
+                        val hasCues = repository.getCues(docId).isNotEmpty()
+                        repository.upsertDocument(
+                            existing.copy(
+                                status = if (hasCues) DocumentStatus.READY.name else DocumentStatus.CANCELLED.name,
+                                stageMessage = null,
+                                translationStatus = if (existing.translationStatus == "IN_PROGRESS") "PARTIAL" else existing.translationStatus,
+                                errorMessage = "Задачу скасовано користувачем.",
+                                updatedAtMs = System.currentTimeMillis()
+                            )
                         )
+                    }
+                    _activeJob.value = ActiveJobUiState(
+                        documentId = docId,
+                        title = title,
+                        isRunning = false,
+                        canRetry = true,
+                        errorMessage = "Задачу скасовано."
                     )
                 }
-                _activeJob.value = ActiveJobUiState(
-                    documentId = docId,
-                    title = title,
-                    isRunning = false,
-                    canRetry = true,
-                    errorMessage = "Задачу скасовано."
-                )
             } catch (t: Throwable) {
-                val msg = t.message?.takeIf { it.isNotBlank() } ?: "Невідома помилка обробки."
-                val existing = repository.getDocument(docId)
-                if (existing != null) {
-                    val hasCues = repository.getCues(docId).isNotEmpty()
-                    repository.upsertDocument(
-                        existing.copy(
-                            status = if (hasCues) DocumentStatus.READY.name else DocumentStatus.FAILED.name,
-                            stageMessage = null,
-                            errorMessage = msg,
-                            updatedAtMs = System.currentTimeMillis()
+                withContext(NonCancellable) {
+                    val msg = t.message?.takeIf { it.isNotBlank() } ?: "Невідома помилка обробки."
+                    val existing = repository.getDocument(docId)
+                    if (existing != null) {
+                        val hasCues = repository.getCues(docId).isNotEmpty()
+                        repository.upsertDocument(
+                            existing.copy(
+                                status = if (hasCues) DocumentStatus.READY.name else DocumentStatus.FAILED.name,
+                                stageMessage = null,
+                                translationStatus = if (existing.translationStatus == "IN_PROGRESS") "PARTIAL" else existing.translationStatus,
+                                errorMessage = msg,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
                         )
+                    }
+                    _activeJob.value = ActiveJobUiState(
+                        documentId = docId,
+                        title = title,
+                        isRunning = false,
+                        canRetry = true,
+                        errorMessage = msg
                     )
                 }
-                _activeJob.value = ActiveJobUiState(
-                    documentId = docId,
-                    title = title,
-                    isRunning = false,
-                    canRetry = true,
-                    errorMessage = msg
-                )
             } finally {
                 TranscriptionForegroundService.stop(context)
                 heavyJobMutex.unlock()
@@ -610,6 +625,7 @@ class JobOrchestrator(
     }
 
     private fun pushProgressUi(docId: String, title: String, label: String, progress: Float?) {
+        if (cancelFlag.get()) return
         _activeJob.value = ActiveJobUiState(
             documentId = docId,
             title = title,

@@ -225,10 +225,14 @@ static int drain_chunks(
     JNIEnv *env,
     tinyasr_file *file_ctx,
     jobject callback,
-    jmethodID mid_on_words
+    jmethodID mid_on_words,
+    jmethodID mid_cancelled
 ) {
     const char *json_str;
     while ((json_str = tinyasr_file_next(file_ctx)) != NULL) {
+        if (check_cancelled(env, callback, mid_cancelled)) {
+            return -2;
+        }
         if (callback && mid_on_words) {
             // Immediately copy UTF-8 JSON into managed jstring before next tinyasr call
             jstring jChunk = (*env)->NewStringUTF(env, json_str);
@@ -355,7 +359,12 @@ Java_com_yt2txt_app_asr_TinyAsrNative_nativeTranscribeFile(
         tinyasr_file_push(file_ctx, float_buf, got);
         total_pushed += got;
 
-        if (drain_chunks(env, file_ctx, callback, mid_on_words) != 0) {
+        int drain_rc = drain_chunks(env, file_ctx, callback, mid_on_words, mid_cancelled);
+        if (drain_rc == -2) {
+            snprintf(status_buf, sizeof(status_buf), "CANCELLED");
+            goto cleanup;
+        }
+        if (drain_rc != 0) {
             snprintf(status_buf, sizeof(status_buf), "ERR:callback");
             goto cleanup;
         }
@@ -378,7 +387,12 @@ Java_com_yt2txt_app_asr_TinyAsrNative_nativeTranscribeFile(
     }
 
     tinyasr_file_finish(file_ctx);
-    if (drain_chunks(env, file_ctx, callback, mid_on_words) != 0) {
+    int finish_rc = drain_chunks(env, file_ctx, callback, mid_on_words, mid_cancelled);
+    if (finish_rc == -2) {
+        snprintf(status_buf, sizeof(status_buf), "CANCELLED");
+        goto cleanup;
+    }
+    if (finish_rc != 0) {
         snprintf(status_buf, sizeof(status_buf), "ERR:callback_finish");
         goto cleanup;
     }

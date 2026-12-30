@@ -170,6 +170,13 @@ class TranscriptRepository(
         dao.upsertDocument(doc.copy(title = clean, updatedAtMs = System.currentTimeMillis()))
     }
 
+    suspend fun clearDocumentError(documentId: String) {
+        val doc = dao.getDocument(documentId) ?: return
+        if (doc.errorMessage != null) {
+            dao.upsertDocument(doc.copy(errorMessage = null, updatedAtMs = System.currentTimeMillis()))
+        }
+    }
+
     private fun TranscriptSegmentEntity.toCue(): TranscriptCue {
         val words = try {
             json.decodeFromString<List<TimedWord>>(wordsJson)

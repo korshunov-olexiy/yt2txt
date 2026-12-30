@@ -5,11 +5,15 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 enum class YtDlpUpdateChannel {
     STABLE,
@@ -46,6 +50,7 @@ class YtDlpAdapter(
 ) : MediaExtractorAdapter {
 
     private val initMutex = Mutex()
+    private val downloadExecutor = Executors.newCachedThreadPool()
     @Volatile
     private var initialized: Boolean = false
 
@@ -134,11 +139,28 @@ class YtDlpAdapter(
         }
 
         try {
-            val response = YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
-                if (progress >= 0f) {
-                    onProgress((progress / 100f).coerceIn(0f, 1f))
-                } else {
-                    onProgress(null)
+            val response = suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation {
+                    try {
+                        YoutubeDL.getInstance().destroyProcessById(processId)
+                    } catch (_: Exception) {
+                    }
+                }
+                downloadExecutor.execute {
+                    try {
+                        val res = YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
+                            if (cont.isActive) {
+                                if (progress >= 0f) {
+                                    onProgress((progress / 100f).coerceIn(0f, 1f))
+                                } else {
+                                    onProgress(null)
+                                }
+                            }
+                        }
+                        if (cont.isActive) cont.resume(res)
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
                 }
             }
 

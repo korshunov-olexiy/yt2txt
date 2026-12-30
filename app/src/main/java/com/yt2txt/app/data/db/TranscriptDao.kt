@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -23,7 +24,8 @@ interface TranscriptDao {
     @Query("SELECT * FROM transcript_documents WHERE status IN ('PREPARING', 'DOWNLOADING', 'DECODING', 'DETECTING_LANGUAGE', 'TRANSCRIBING', 'TRANSLATING')")
     suspend fun getInProgressDocuments(): List<TranscriptDocumentEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // True SQLite UPSERT (ON CONFLICT DO UPDATE) — NEVER triggers ON DELETE CASCADE on child segments/translations!
+    @Upsert
     suspend fun upsertDocument(doc: TranscriptDocumentEntity)
 
     @Update
@@ -86,7 +88,7 @@ interface TranscriptDao {
         operation: String
     ): Flow<List<GeminiSegmentOutputEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertGeminiOutputs(outputs: List<GeminiSegmentOutputEntity>)
 
     @Query(

@@ -462,6 +462,7 @@ private fun DetailPaneRouter(
                     onBack = viewModel::openHome,
                     onCancelJob = viewModel::cancelActiveJob,
                     onRetry = { manualLang -> viewModel.retryDocument(doc.id, manualLang) },
+                    onDismissError = { viewModel.clearDocumentError(doc.id) },
                     onRename = { newName -> viewModel.renameDocument(doc.id, newName) },
                     onDeleteLocalMediaOnly = { viewModel.deleteLocalMediaOnly(doc.id) },
                     onDeleteDocument = { viewModel.deleteDocument(doc.id) },

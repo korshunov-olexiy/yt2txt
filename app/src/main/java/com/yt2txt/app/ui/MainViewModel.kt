@@ -496,6 +496,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearDocumentError(documentId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearDocumentError(documentId)
+        }
+    }
+
     fun deleteLocalMediaOnly(documentId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.deleteLocalMediaCopyOnly(documentId)

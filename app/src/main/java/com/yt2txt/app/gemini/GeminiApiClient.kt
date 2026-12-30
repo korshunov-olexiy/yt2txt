@@ -1,6 +1,7 @@
 package com.yt2txt.app.gemini
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -8,13 +9,18 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 sealed class GeminiApiError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class InvalidApiKey(message: String = "Некоректний API-ключ Gemini. Перевірте ключ у налаштуваннях.") : GeminiApiError(message)
@@ -74,7 +80,8 @@ private data class ContentDto(
 
 @Serializable
 private data class PartDto(
-    val text: String? = null
+    val text: String? = null,
+    val thought: Boolean = false
 )
 
 /**
@@ -231,7 +238,9 @@ class GeminiApiClient(
             throw GeminiApiError.SafetyBlocked(finishReason)
         }
 
+        // Exclude internal model thinking parts (thought == true) so structured JSON is never polluted
         val text = candidate.content?.parts
+            ?.filter { !it.thought }
             ?.mapNotNull { it.text }
             ?.joinToString(separator = "")
             .orEmpty()
@@ -239,11 +248,25 @@ class GeminiApiClient(
         GenerateContentOutcome(text = text, finishReason = finishReason)
     }
 
-    private fun executeAndValidateHttp(request: Request, modelNameForErrors: String?): String {
-        val response = try {
-            httpClient.newCall(request).execute()
-        } catch (io: IOException) {
-            throw GeminiApiError.NetworkError(cause = io)
+    private suspend fun executeAndValidateHttp(request: Request, modelNameForErrors: String?): String {
+        val response = suspendCancellableCoroutine<Response> { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(GeminiApiError.NetworkError(cause = e))
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
         }
 
         response.use { resp ->
@@ -259,30 +282,45 @@ class GeminiApiClient(
             }
 
             val lowerBody = body.lowercase()
+            val detail = extractApiMessage(body)
+            val detailSuffix = if (detail.isNotBlank()) " ($detail)" else ""
             when (code) {
                 400 -> {
                     if (lowerBody.contains("api_key_invalid") || lowerBody.contains("api key not valid")) {
                         throw GeminiApiError.InvalidApiKey()
                     }
-                    throw GeminiApiError.BadResponse("Помилка запиту до Gemini (HTTP 400): ${extractApiMessage(body)}")
+                    throw GeminiApiError.BadResponse("Помилка запиту до Gemini (HTTP 400): $detail")
                 }
                 401 -> throw GeminiApiError.InvalidApiKey()
                 403 -> {
                     if (lowerBody.contains("api_key") && lowerBody.contains("invalid")) {
                         throw GeminiApiError.InvalidApiKey()
                     }
-                    throw GeminiApiError.AccessDenied()
+                    throw GeminiApiError.AccessDenied(
+                        "Доступ заборонено (HTTP 403)$detailSuffix. Перевірте обмеження ключа та доступність Gemini API у вашому регіоні."
+                    )
                 }
-                404 -> throw GeminiApiError.ModelNotFound(modelNameForErrors ?: "unknown")
+                404 -> throw GeminiApiError.ModelNotFound(
+                    modelNameForErrors ?: "unknown",
+                    "Обрана модель (${modelNameForErrors ?: "unknown"}) недоступна або видалена$detailSuffix. Оновіть список і оберіть іншу модель."
+                )
                 429 -> {
                     val retryAfter = resp.header("Retry-After")?.trim()?.toLongOrNull()
                     if (isDailyQuotaMessage(lowerBody)) {
-                        throw GeminiApiError.DailyQuotaExhausted()
+                        throw GeminiApiError.DailyQuotaExhausted(
+                            "Вичерпано денну квоту Free Tier для цього проєкту$detailSuffix. Прогрес збережено — продовжити можна після оновлення квоти."
+                        )
                     }
-                    throw GeminiApiError.RateLimited(retryAfterSeconds = retryAfter)
+                    throw GeminiApiError.RateLimited(
+                        retryAfterSeconds = retryAfter,
+                        message = "Перевищено частоту запитів (HTTP 429)$detailSuffix. Спробуйте трохи пізніше."
+                    )
                 }
-                in 500..599 -> throw GeminiApiError.ServerError(code)
-                else -> throw GeminiApiError.BadResponse("Неочікувана відповідь Gemini (HTTP $code): ${extractApiMessage(body)}")
+                in 500..599 -> throw GeminiApiError.ServerError(
+                    code,
+                    "Тимчасова помилка сервера Gemini (HTTP $code)$detailSuffix."
+                )
+                else -> throw GeminiApiError.BadResponse("Неочікувана відповідь Gemini (HTTP $code): $detail")
             }
         }
     }

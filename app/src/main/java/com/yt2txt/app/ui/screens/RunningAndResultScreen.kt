@@ -129,6 +129,7 @@ fun DocumentDetailScreen(
     onBack: () -> Unit,
     onCancelJob: () -> Unit,
     onRetry: (manualLang: String?) -> Unit,
+    onDismissError: () -> Unit,
     onRename: (String) -> Unit,
     onDeleteLocalMediaOnly: () -> Unit,
     onDeleteDocument: () -> Unit,
@@ -433,7 +434,26 @@ fun DocumentDetailScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text(doc.errorMessage, style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = doc.errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissError,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Закрити повідомлення про помилку"
+                                )
+                            }
+                        }
                         if (doc.translationStatus == "PARTIAL") {
                             Spacer(Modifier.height(6.dp))
                             Text(

@@ -351,6 +351,76 @@ class GeminiClientAndProcessorTest {
         }
     }
 
+    @Test
+    fun thinkingModelParts_thoughtTrueIsIgnoredWhenParsingStructuredJson() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val catalog = GeminiFreeTierCatalog.parse(testCatalogJson) { LocalDate.of(2026, 12, 30) }
+            val client = GeminiApiClient(baseUrl = server.url("").toString().trimEnd('/'))
+            val store = InMemoryGeminiStore()
+            val processor = GeminiProcessor(client, catalog, store, sleepFn = {})
+            val cues = listOf(TranscriptCue(1, 0, 1000, "Good morning."))
+            val model = GeminiModelInfo("models/gemini-3.8-flash", "gemini-3.8-flash", "Flash", "", 100000, 8192)
+
+            val responseWithThoughts = """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {"text": "Translating English greeting to natural Ukrainian...", "thought": true},
+                          {"text": "{\"segments\":[{\"id\":1,\"text\":\"Доброго ранку.\"}]}"}
+                        ]
+                      },
+                      "finishReason": "STOP"
+                    }
+                  ]
+                }
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(responseWithThoughts))
+
+            val res = processor.run(
+                apiKey = "KEY",
+                request = GeminiRunRequest("doc_think", 1, "en", GeminiOperation.TRANSLATE_UK, model, cues, true, true)
+            )
+            assertTrue("Expected CompletedSegments, got $res", res is GeminiRunResult.CompletedSegments)
+            assertEquals("Доброго ранку.", (res as GeminiRunResult.CompletedSegments).outputsBySegmentId[1])
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun responseSchemaHttp400_fallsBackGracefullyToSchemaLessJson() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val catalog = GeminiFreeTierCatalog.parse(testCatalogJson) { LocalDate.of(2026, 12, 30) }
+            val client = GeminiApiClient(baseUrl = server.url("").toString().trimEnd('/'))
+            val store = InMemoryGeminiStore()
+            val processor = GeminiProcessor(client, catalog, store, sleepFn = {})
+            val cues = listOf(TranscriptCue(1, 0, 1000, "Hello world."))
+            val model = GeminiModelInfo("models/gemini-3.8-flash", "gemini-3.8-flash", "Flash", "", 100000, 8192)
+
+            server.enqueue(
+                MockResponse().setResponseCode(400)
+                    .setBody("""{"error":{"message":"JSON mode is not enabled for this model"}}""")
+            )
+            server.enqueue(geminiJsonResponse("""{"segments":[{"id":1,"text":"Привіт, світе."}]}"""))
+
+            val res = processor.run(
+                apiKey = "KEY",
+                request = GeminiRunRequest("doc_fb", 1, "en", GeminiOperation.TRANSLATE_UK, model, cues, true, true)
+            )
+            assertTrue("Expected CompletedSegments, got $res", res is GeminiRunResult.CompletedSegments)
+            assertEquals("Привіт, світе.", (res as GeminiRunResult.CompletedSegments).outputsBySegmentId[1])
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun geminiJsonResponse(innerJson: String, finishReason: String = "STOP"): MockResponse {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         val body = """
