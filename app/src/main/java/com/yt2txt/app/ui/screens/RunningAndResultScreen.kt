@@ -3,6 +3,7 @@ package com.yt2txt.app.ui.screens
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -235,18 +236,24 @@ fun DocumentDetailScreen(
 
     val listState = rememberLazyListState()
     var autoScrollEnabled by rememberSaveable(doc.id) { mutableStateOf(true) }
+    var manualSeekCounter by remember { mutableIntStateOf(0) }
 
-    // Detect manual user drag to pause auto-scroll
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && isPlaying) {
-            autoScrollEnabled = false
+    // Pause auto-scroll ONLY on actual user finger drag, never on programmatic animateScrollToItem
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                autoScrollEnabled = false
+            }
         }
     }
 
-    // Follow active cue when auto-scroll is enabled
-    LaunchedEffect(activeCueIndex, autoScrollEnabled, isPlaying) {
-        if (autoScrollEnabled && isPlaying && activeCueIndex >= 0 && selectedTab != ResultTab.SUMMARY) {
-            listState.animateScrollToItem(index = (activeCueIndex - 1).coerceAtLeast(0))
+    // Smoothly follow active cue whenever audio plays, transitions timestamps, or user seeks slider
+    LaunchedEffect(activeCueIndex, autoScrollEnabled, isPlaying, selectedTab, manualSeekCounter) {
+        val shouldFollow = isPlaying || manualSeekCounter > 0
+        if (autoScrollEnabled && shouldFollow && activeCueIndex >= 0 && selectedTab != ResultTab.SUMMARY) {
+            val viewportHeight = listState.layoutInfo.viewportSize.height
+            val topOffset = if (activeCueIndex > 0 && viewportHeight > 0) -(viewportHeight / 4) else 0
+            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = topOffset)
         }
     }
 
@@ -361,12 +368,14 @@ fun DocumentDetailScreen(
             )
         },
         floatingActionButton = {
-            if (!autoScrollEnabled && isPlaying && activeCueIndex >= 0 && selectedTab != ResultTab.SUMMARY) {
+            if (!autoScrollEnabled && activeCueIndex >= 0 && selectedTab != ResultTab.SUMMARY && exoPlayer != null) {
                 SmallFloatingActionButton(
                     onClick = {
                         autoScrollEnabled = true
                         scope.launch {
-                            listState.animateScrollToItem((activeCueIndex - 1).coerceAtLeast(0))
+                            val viewportHeight = listState.layoutInfo.viewportSize.height
+                            val topOffset = if (activeCueIndex > 0 && viewportHeight > 0) -(viewportHeight / 4) else 0
+                            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = topOffset)
                         }
                     }
                 ) {
@@ -616,11 +625,22 @@ fun DocumentDetailScreen(
                     durationMs = playbackDurationMs.coerceAtLeast(doc.durationMs).coerceAtLeast(1L),
                     speed = playbackSpeed,
                     onTogglePlay = {
-                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                        } else {
+                            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                exoPlayer.seekTo(0L)
+                                playbackPositionMs = 0L
+                            }
+                            autoScrollEnabled = true
+                            exoPlayer.play()
+                        }
                     },
                     onSeek = { targetMs ->
                         exoPlayer.seekTo(targetMs)
                         playbackPositionMs = targetMs
+                        autoScrollEnabled = true
+                        manualSeekCounter++
                     },
                     onCycleSpeed = {
                         val next = when (playbackSpeed) {
