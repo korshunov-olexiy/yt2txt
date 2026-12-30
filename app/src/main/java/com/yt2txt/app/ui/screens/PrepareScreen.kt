@@ -391,7 +391,6 @@ fun PrepareUrlScreen(
     val validCount = draft.validUrls.size
 
     Scaffold(
-        modifier = Modifier.imePadding(),
         topBar = {
             TopAppBar(
                 title = { Text("Посилання на медіа", modifier = Modifier.semantics { heading() }) },
@@ -414,6 +413,8 @@ fun PrepareUrlScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -510,7 +511,7 @@ fun PrepareUrlScreen(
                 )
             }
 
-            // Multi-line batch URL text field at the bottom (expands to fill remaining space above keyboard)
+            // Multi-line batch URL text field: guaranteed >= 200dp tall so IME keyboard never collapses it to 1 line
             OutlinedTextField(
                 value = draft.inputText,
                 onValueChange = onInputChange,
@@ -519,8 +520,9 @@ fun PrepareUrlScreen(
                 isError = statusError != null,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                minLines = 5
+                    .heightIn(min = 200.dp, max = 380.dp),
+                minLines = 6,
+                maxLines = 14
             )
         }
     }
