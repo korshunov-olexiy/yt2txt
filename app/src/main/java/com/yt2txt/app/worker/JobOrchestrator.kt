@@ -26,6 +26,7 @@ import com.yt2txt.app.gemini.GeminiRunRequest
 import com.yt2txt.app.gemini.GeminiRunResult
 import com.yt2txt.app.gemini.GeminiSettingsStore
 import com.yt2txt.app.network.UrlDownloadManager
+import com.yt2txt.app.network.UrlValidationResult
 import com.yt2txt.app.service.TranscriptionForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -181,6 +182,128 @@ class JobOrchestrator(
             runDecodeAndTranscribe(updatedDoc, forceLanguage = requestedLanguage)
         }
         return docId
+    }
+
+    /**
+     * Sequentially downloads and transcribes a batch of URLs (one heavy task at a time).
+     * Creates all queued entries in Room immediately so progress is visible in «Записи».
+     * If a single URL fails, marks it FAILED and continues processing remaining items.
+     * On user cancellation, cancels the active item and marks remaining queued items CANCELLED.
+     */
+    fun startBatchTranscriptionFromUrls(
+        items: List<UrlValidationResult.Valid>,
+        requestedLanguage: String
+    ): List<String> {
+        if (items.isEmpty()) return emptyList()
+        if (items.size == 1) {
+            val single = items.first()
+            return listOf(
+                startTranscriptionFromUrl(
+                    url = single.normalizedUrl,
+                    isYouTube = single.isYouTube,
+                    requestedLanguage = requestedLanguage
+                )
+            )
+        }
+
+        val baseTime = System.currentTimeMillis()
+        val total = items.size
+        val plannedDocs = items.mapIndexed { idx, item ->
+            val docId = UUID.randomUUID().toString()
+            val title = if (item.isYouTube) {
+                "YouTube (${idx + 1}/$total)"
+            } else {
+                item.normalizedUrl.substringAfterLast('/').ifBlank { "Медіа ${idx + 1}/$total" }
+            }
+            TranscriptDocumentEntity(
+                id = docId,
+                title = title,
+                sourceType = if (item.isYouTube) DocumentSourceType.YOUTUBE.name else DocumentSourceType.URL.name,
+                sourceUrl = item.normalizedUrl,
+                requestedLanguage = requestedLanguage,
+                status = if (idx == 0) DocumentStatus.DOWNLOADING.name else DocumentStatus.PREPARING.name,
+                stageMessage = if (idx == 0) "[1/$total] Завантаження…" else "У черзі (${idx + 1} із $total)",
+                // Stagger timestamps slightly so newest-first order preserves batch order cleanly
+                createdAtMs = baseTime + (total - idx),
+                updatedAtMs = baseTime
+            )
+        }
+
+        val firstDoc = plannedDocs.first()
+        launchSingleHeavyJob(firstDoc.id, "Пакет: $total посилань") {
+            for (d in plannedDocs) {
+                repository.upsertDocument(d)
+            }
+
+            var currentIndex = 0
+            try {
+                for (i in plannedDocs.indices) {
+                    currentIndex = i
+                    if (cancelFlag.get()) throw CancellationException("Скасовано користувачем")
+                    val doc = plannedDocs[i]
+                    val prefix = "[${i + 1}/$total] "
+                    try {
+                        updateStage(doc.id, doc.title, "${prefix}Завантаження…", null, DocumentStatus.DOWNLOADING)
+                        val downloaded = urlDownloadManager.downloadMedia(
+                            rawUrl = doc.sourceUrl.orEmpty(),
+                            targetDir = mediaSourceManager.privateMediaDir(),
+                            onStageDetail = { detail ->
+                                appScope.launch(Dispatchers.IO) {
+                                    updateStage(doc.id, doc.title, "$prefix$detail", null, DocumentStatus.DOWNLOADING)
+                                }
+                            },
+                            onProgress = { p ->
+                                val label = if (p != null) "${prefix}Завантаження ${(p * 100).toInt()}%" else "${prefix}Завантаження…"
+                                pushProgressUi(doc.id, doc.title, label, p)
+                            }
+                        )
+                        val updatedDoc = doc.copy(
+                            title = downloaded.title,
+                            localMediaPath = downloaded.file.absolutePath,
+                            localMediaNote = "Завантажену аудіодоріжку збережено у приватному каталозі для прослуховування. Її можна видалити окремо від тексту.",
+                            durationMs = (downloaded.durationSec ?: 0L) * 1000L,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                        repository.upsertDocument(updatedDoc)
+                        runDecodeAndTranscribe(updatedDoc, forceLanguage = requestedLanguage)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        // Single item failure does not stop remaining batch URLs
+                        val msg = t.message?.takeIf { it.isNotBlank() } ?: "Помилка обробки посилання."
+                        val latest = repository.getDocument(doc.id) ?: doc
+                        repository.upsertDocument(
+                            latest.copy(
+                                status = DocumentStatus.FAILED.name,
+                                stageMessage = null,
+                                errorMessage = msg,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) {
+                    val now = System.currentTimeMillis()
+                    for (j in currentIndex until plannedDocs.size) {
+                        val remaining = repository.getDocument(plannedDocs[j].id) ?: continue
+                        val hasCues = repository.getCues(remaining.id).isNotEmpty()
+                        if (!hasCues && remaining.status != DocumentStatus.FAILED.name && remaining.status != DocumentStatus.READY.name) {
+                            repository.upsertDocument(
+                                remaining.copy(
+                                    status = DocumentStatus.CANCELLED.name,
+                                    stageMessage = null,
+                                    errorMessage = "Пакетну обробку скасовано користувачем.",
+                                    updatedAtMs = now
+                                )
+                            )
+                        }
+                    }
+                }
+                throw ce
+            }
+        }
+        return plannedDocs.map { it.id }
     }
 
     /**

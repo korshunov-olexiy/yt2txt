@@ -485,6 +485,8 @@ private fun DetailPaneRouter(
                 showBackButton = showBackButton,
                 onBack = viewModel::openHome,
                 onInputChange = viewModel::updateUrlInput,
+                onAppendClipboard = viewModel::appendUrlFromClipboard,
+                onClearInput = viewModel::clearUrlInput,
                 onLanguageSelected = viewModel::setUrlLanguage,
                 onStartTranscribe = viewModel::startUrlTranscription,
                 onOpenLocalFileFallback = onOpenFilePicker

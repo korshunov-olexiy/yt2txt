@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -363,11 +369,15 @@ fun PrepareUrlScreen(
     showBackButton: Boolean,
     onBack: () -> Unit,
     onInputChange: (String) -> Unit,
+    onAppendClipboard: (String) -> Unit,
+    onClearInput: () -> Unit,
     onLanguageSelected: (String) -> Unit,
     onStartTranscribe: () -> Unit,
     onOpenLocalFileFallback: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val validCount = draft.validUrls.size
+    val langOptions = listOf("auto" to "Авто", "uk" to "Укр", "en" to "Eng", "ru" to "Рус")
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -380,6 +390,11 @@ fun PrepareUrlScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                         }
                     }
+                },
+                actions = {
+                    IconButton(onClick = onOpenLocalFileFallback) {
+                        Icon(Icons.Default.AudioFile, contentDescription = "Відкрити локальний файл")
+                    }
                 }
             )
         }
@@ -388,85 +403,119 @@ fun PrepareUrlScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (draft.fromShareIntent) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Посилання отримано через «Поділитися». Перевірте адресу й натисніть «Розпізнати» для підтвердження.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(14.dp)
+                        text = "Отримано через «Поділитися». Перевірте адресу й натисніть «Розпізнати».",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
 
-            OutlinedTextField(
-                value = draft.inputText,
-                onValueChange = onInputChange,
-                label = { Text("HTTPS-посилання або YouTube") },
-                placeholder = { Text("https://youtu.be/... або https://.../audio.mp3") },
-                isError = draft.validationError != null,
-                supportingText = {
-                    draft.validationError?.let { Text(it) }
-                        ?: Text("Підтримуються прямі HTTPS-файли та відкриті відео YouTube без плейлистів і DRM.")
-                },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2
-            )
-
-            // Paste happens ONLY on explicit user button click (never auto-reads clipboard)
-            FilledTonalButton(
-                onClick = {
-                    val clip = clipboard.getText()?.text.orEmpty()
-                    if (clip.isNotBlank()) {
-                        onInputChange(clip)
-                    }
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Default.ContentPaste, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Вставити з буфера")
+            // Compact top controls (ALWAYS visible above the keyboard!)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                langOptions.forEachIndexed { idx, (code, label) ->
+                    SegmentedButton(
+                        selected = draft.selectedLanguage.equals(code, ignoreCase = true),
+                        onClick = { onLanguageSelected(code) },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = langOptions.size),
+                        label = { Text(label, maxLines = 1, softWrap = false) }
+                    )
+                }
             }
 
-            if (!draft.extractedPreviewUrl.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onStartTranscribe,
+                    enabled = draft.inputText.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = if (validCount > 1) "Розпізнати ($validCount)" else "Розпізнати",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
+                // Explicit user-initiated paste: appends clipboard URL(s) on a new line for easy batch entry!
+                FilledTonalButton(
+                    onClick = {
+                        val clip = clipboard.getText()?.text.orEmpty()
+                        if (clip.isNotBlank()) {
+                            onAppendClipboard(clip)
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Вставити", maxLines = 1, softWrap = false)
+                }
+
+                if (draft.inputText.isNotBlank()) {
+                    IconButton(
+                        onClick = onClearInput,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Очистити список посилань")
+                    }
+                }
+            }
+
+            // Live status / validation summary
+            val statusError = draft.validationError ?: draft.lineErrors.firstOrNull()
+            if (statusError != null) {
                 Text(
-                    text = "Виявлене посилання: ${draft.extractedPreviewUrl}",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = statusError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else if (validCount > 0) {
+                Text(
+                    text = if (validCount == 1) {
+                        "Готово 1 посилання (${if (draft.validUrls[0].isYouTube) "YouTube" else "HTTPS"})."
+                    } else {
+                        "Черга з $validCount посилань — будуть оброблені послідовно. Додавайте ще через Enter або «Вставити»."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Text(
+                    text = "Вставте одне або кілька HTTPS/YouTube посилань — кожне з нового рядка (Enter).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Text("Мова запису", style = MaterialTheme.typography.titleMedium)
-            LanguageSelectorRow(
-                selectedLanguage = draft.selectedLanguage,
-                onSelect = onLanguageSelected,
-                includeAuto = true
+            // Multi-line batch URL text field at the bottom (expands to fill remaining space above keyboard)
+            OutlinedTextField(
+                value = draft.inputText,
+                onValueChange = onInputChange,
+                label = { Text("HTTPS-посилання або YouTube (через Enter)") },
+                placeholder = { Text("https://youtu.be/...\nhttps://youtu.be/...\nhttps://example.com/audio.mp3") },
+                isError = statusError != null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                minLines = 5
             )
-
-            Button(
-                onClick = onStartTranscribe,
-                enabled = draft.inputText.isNotBlank(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-            ) {
-                Text("Розпізнати")
-            }
-
-            OutlinedButton(
-                onClick = onOpenLocalFileFallback,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-            ) {
-                Text("Або відкрити локальний файл")
-            }
         }
     }
 }

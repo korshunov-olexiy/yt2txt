@@ -122,4 +122,32 @@ class UrlValidatorAndDownloadTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun parseBatchUrls_parsesMultipleLinesDeduplicatesAndReportsInvalidLines() {
+        val raw = """
+            https://youtu.be/video1
+            Дивись: https://www.youtube.com/watch?v=video2
+            https://youtu.be/video1
+            https://example.com/podcast.mp3
+        """.trimIndent()
+
+        val parsed = UrlValidator.parseBatchUrls(raw)
+        assertTrue(parsed.errors.isEmpty())
+        assertEquals(3, parsed.validUrls.size)
+        assertTrue(parsed.validUrls[0].isYouTube)
+        assertTrue(parsed.validUrls[1].isYouTube)
+        assertTrue(!parsed.validUrls[2].isYouTube)
+
+        val withBad = """
+            https://youtu.be/ok1
+            http://insecure.example.com/a.mp3
+            https://127.0.0.1/private.mp3
+        """.trimIndent()
+        val parsedBad = UrlValidator.parseBatchUrls(withBad)
+        assertEquals(1, parsedBad.validUrls.size)
+        assertEquals(2, parsedBad.errors.size)
+        assertTrue(parsedBad.errors[0].contains("Рядок 2"))
+        assertTrue(parsedBad.errors[1].contains("Рядок 3"))
+    }
 }

@@ -59,7 +59,8 @@ data class PrepareFileDraft(
 
 data class PrepareUrlDraft(
     val inputText: String = "",
-    val extractedPreviewUrl: String? = null,
+    val validUrls: List<UrlValidationResult.Valid> = emptyList(),
+    val lineErrors: List<String> = emptyList(),
     val fromShareIntent: Boolean = false,
     val selectedLanguage: String = "auto",
     val validationError: String? = null
@@ -297,13 +298,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openPrepareUrl(prefillText: String? = null, fromShare: Boolean = false) {
         if (prefillText != null) {
-            val extracted = UrlValidator.extractFirstUrl(prefillText)
+            val parsed = UrlValidator.parseBatchUrls(prefillText)
+            val cleanText = if (parsed.validUrls.isNotEmpty()) {
+                parsed.validUrls.joinToString("\n") { it.normalizedUrl }
+            } else {
+                prefillText.trim()
+            }
             _prepareUrl.value = PrepareUrlDraft(
-                inputText = extracted ?: prefillText.trim(),
-                extractedPreviewUrl = extracted,
+                inputText = cleanText,
+                validUrls = parsed.validUrls,
+                lineErrors = parsed.errors,
                 fromShareIntent = fromShare,
                 selectedLanguage = _prepareUrl.value.selectedLanguage,
-                validationError = if (extracted == null && fromShare) "У поширеному тексті не знайдено коректного HTTPS-посилання." else null
+                validationError = if (parsed.validUrls.isEmpty() && fromShare) "У поширеному тексті не знайдено коректного HTTPS-посилання." else null
             )
         }
         _destination.value = DetailDestination.PREPARE_URL
@@ -439,11 +446,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateUrlInput(text: String) {
-        val extracted = UrlValidator.extractFirstUrl(text) ?: text.trim().takeIf { it.isNotBlank() }
+        val parsed = UrlValidator.parseBatchUrls(text)
         _prepareUrl.update {
             it.copy(
                 inputText = text,
-                extractedPreviewUrl = extracted,
+                validUrls = parsed.validUrls,
+                lineErrors = parsed.errors,
+                validationError = null
+            )
+        }
+    }
+
+    fun appendUrlFromClipboard(clipText: String) {
+        val trimmed = clipText.trim()
+        if (trimmed.isEmpty()) return
+        val extracted = UrlValidator.extractAllUrls(trimmed)
+        val toAppend = if (extracted.isNotEmpty()) extracted.joinToString("\n") else trimmed
+        val current = _prepareUrl.value.inputText.trimEnd()
+        val combined = if (current.isBlank()) toAppend else "$current\n$toAppend"
+        updateUrlInput(combined)
+    }
+
+    fun clearUrlInput() {
+        _prepareUrl.update {
+            it.copy(
+                inputText = "",
+                validUrls = emptyList(),
+                lineErrors = emptyList(),
+                fromShareIntent = false,
                 validationError = null
             )
         }
@@ -455,24 +485,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startUrlTranscription() {
         val draft = _prepareUrl.value
-        val candidate = draft.extractedPreviewUrl ?: draft.inputText.trim()
-        when (val validation = UrlValidator.validateUrlSyntax(candidate)) {
-            is UrlValidationResult.Invalid -> {
-                _prepareUrl.update { it.copy(validationError = validation.reason) }
-            }
-            is UrlValidationResult.Valid -> {
-                if (orchestrator.isBusy()) {
-                    emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
-                    return
-                }
-                val docId = orchestrator.startTranscriptionFromUrl(
-                    url = validation.normalizedUrl,
-                    isYouTube = validation.isYouTube,
-                    requestedLanguage = draft.selectedLanguage
+        val parsed = UrlValidator.parseBatchUrls(draft.inputText)
+        if (parsed.validUrls.isEmpty()) {
+            val err = parsed.errors.firstOrNull() ?: "Введіть хоча б одне коректне HTTPS-посилання."
+            _prepareUrl.update { it.copy(validationError = err, lineErrors = parsed.errors) }
+            return
+        }
+        if (parsed.errors.isNotEmpty()) {
+            _prepareUrl.update {
+                it.copy(
+                    validationError = "Виправте або видаліть некоректні рядки:\n${parsed.errors.take(3).joinToString("\n")}",
+                    lineErrors = parsed.errors
                 )
-                _prepareUrl.value = PrepareUrlDraft()
-                openDocument(docId)
             }
+            return
+        }
+        if (orchestrator.isBusy()) {
+            emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
+            return
+        }
+
+        val docIds = orchestrator.startBatchTranscriptionFromUrls(
+            items = parsed.validUrls,
+            requestedLanguage = draft.selectedLanguage
+        )
+        _prepareUrl.value = PrepareUrlDraft(selectedLanguage = draft.selectedLanguage)
+
+        if (docIds.size == 1) {
+            openDocument(docIds.first())
+        } else if (docIds.size > 1) {
+            emitSnackbar("Додано в чергу обробки: ${docIds.size} посилань.")
+            openDocument(docIds.first())
         }
     }
 

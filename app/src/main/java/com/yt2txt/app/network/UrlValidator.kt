@@ -12,6 +12,11 @@ sealed class UrlValidationResult {
     data class Invalid(val reason: String) : UrlValidationResult()
 }
 
+data class BatchUrlParseResult(
+    val validUrls: List<UrlValidationResult.Valid>,
+    val errors: List<String>
+)
+
 object UrlValidator {
 
     private val URL_REGEX = Regex("""https?://[^\s<>"'()\[\]{}]+""", RegexOption.IGNORE_CASE)
@@ -28,6 +33,46 @@ object UrlValidator {
     fun extractFirstUrl(sharedText: String): String? {
         val match = URL_REGEX.find(sharedText) ?: return null
         return match.value.trimEnd('.', ',', ';', ')', ']', '!', '?')
+    }
+
+    fun extractAllUrls(rawText: String): List<String> {
+        return URL_REGEX.findAll(rawText)
+            .map { it.value.trimEnd('.', ',', ';', ')', ']', '!', '?') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
+    }
+
+    /**
+     * Parses one or many URLs entered line-by-line (or pasted as a text block).
+     * Deduplicates valid normalized URLs and reports invalid lines clearly.
+     */
+    fun parseBatchUrls(rawText: String): BatchUrlParseResult {
+        val valid = mutableListOf<UrlValidationResult.Valid>()
+        val seen = LinkedHashSet<String>()
+        val errors = mutableListOf<String>()
+
+        val nonEmptyLines = rawText.lines()
+            .mapIndexed { idx, line -> (idx + 1) to line.trim() }
+            .filter { it.second.isNotEmpty() }
+
+        for ((lineNum, line) in nonEmptyLines) {
+            val foundInLine = extractAllUrls(line)
+            val candidates = if (foundInLine.isNotEmpty()) foundInLine else listOf(line)
+            for (cand in candidates) {
+                when (val res = validateUrlSyntax(cand)) {
+                    is UrlValidationResult.Valid -> {
+                        if (seen.add(res.normalizedUrl)) {
+                            valid.add(res)
+                        }
+                    }
+                    is UrlValidationResult.Invalid -> {
+                        errors.add("Рядок $lineNum: ${res.reason}")
+                    }
+                }
+            }
+        }
+        return BatchUrlParseResult(validUrls = valid, errors = errors)
     }
 
     fun isYouTubeUrl(url: String): Boolean {
