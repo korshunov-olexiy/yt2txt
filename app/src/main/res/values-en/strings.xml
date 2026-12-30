@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YT2TXT</string>
+    <string name="channel_recording_name">Voice Recording</string>
+    <string name="channel_recording_desc">Active background microphone recording</string>
+    <string name="channel_processing_name">Transcription &amp; Translation</string>
+    <string name="channel_processing_desc">Progress of audio preparation, TinyASR, and translation</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="notif_recording_title">Recording voice</string>
+    <string name="notif_recording_paused">Recording paused</string>
+    <string name="notif_processing_title">YT2TXT is processing</string>
+</resources>

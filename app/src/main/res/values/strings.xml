@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YT2TXT</string>
+    <string name="channel_recording_name">Запис голосу</string>
+    <string name="channel_recording_desc">Активний запис з мікрофона у фоні</string>
+    <string name="channel_processing_name">Розпізнавання та переклад</string>
+    <string name="channel_processing_desc">Прогрес обробки аудіо, TinyASR та перекладу</string>
+    <string name="action_stop">Зупинити</string>
+    <string name="action_pause">Пауза</string>
+    <string name="action_resume">Продовжити</string>
+    <string name="notif_recording_title">Йде запис голосу</string>
+    <string name="notif_recording_paused">Запис на паузі</string>
+    <string name="notif_processing_title">YT2TXT виконує задачу</string>
+</resources>

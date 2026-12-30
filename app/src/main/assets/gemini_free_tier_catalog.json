@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "verifiedAt": "2026-12-30",
+  "validUntil": "2027-03-30",
+  "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing",
+  "notes": "Verified from official Google Gemini API pricing table on 2026-12-30. Only text-in/text-out generateContent models explicitly listed as Free of charge for both input and output on Free Tier are included. Paid-only, embedding, image, TTS, live audio/video, robotics, and decision models are excluded. Update by re-checking sourceUrl and updating verifiedAt, validUntil (+90 days), and allowedFreeTierTextModels.",
+  "allowedFreeTierTextModels": [
+    {
+      "modelId": "gemini-4-hydrogen",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-helium",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-3.8-flash",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-3.6-flash",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-3.5-flash-lite",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-3.1-flash-lite",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-3-flash-preview",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    },
+    {
+      "modelId": "gemini-2.5-flash-lite",
+      "freeInput": true,
+      "freeOutput": true,
+      "supportsStructuredJson": true
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+captures/
+.cxx/
+app/.cxx/
+
+# Rust build artifacts
+native/tinyasr/target/
+
+# Downloaded large TinyASR model binaries (fetched & SHA-256 verified by scripts/fetch-models.sh)
+app/src/main/assets/models/en-ru-uk.tzf
+app/src/main/assets/models/silero_vad.onnx
+app/src/main/assets/models/tinylid.bin
+
+# Prebuilt native staticlib output (built by scripts/build-native.sh)
+app/src/main/cpp/prebuilt/
+
+# Local release outputs & keystores
+dist/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+*.secret

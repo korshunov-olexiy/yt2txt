@@ -1,0 +1,694 @@
+package com.yt2txt.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.yt2txt.app.Yt2TxtApplication
+import com.yt2txt.app.asr.TranscriptCue
+import com.yt2txt.app.asr.TranscriptSegmenter
+import com.yt2txt.app.data.ImportedMediaSource
+import com.yt2txt.app.data.db.DocumentSourceType
+import com.yt2txt.app.data.db.DocumentStatus
+import com.yt2txt.app.data.db.TranscriptDocumentEntity
+import com.yt2txt.app.gemini.CachedGeminiModels
+import com.yt2txt.app.gemini.CatalogValidationResult
+import com.yt2txt.app.gemini.GeminiModelInfo
+import com.yt2txt.app.gemini.GeminiOperation
+import com.yt2txt.app.network.UrlValidationResult
+import com.yt2txt.app.network.UrlValidator
+import com.yt2txt.app.service.AudioRecordingService
+import com.yt2txt.app.service.RecordingPhase
+import com.yt2txt.app.service.RecordingState
+import com.yt2txt.app.ui.theme.FoldableLayoutMode
+import com.yt2txt.app.ui.theme.ThemePreference
+import com.yt2txt.app.worker.ActiveJobUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class DetailDestination {
+    EMPTY,
+    PREPARE_VOICE,
+    PREPARE_FILE,
+    PREPARE_URL,
+    DOCUMENT,
+    SETTINGS_GEMINI
+}
+
+data class PrepareFileDraft(
+    val source: ImportedMediaSource? = null,
+    val selectedLanguage: String = "auto",
+    val isImporting: Boolean = false,
+    val error: String? = null
+)
+
+data class PrepareUrlDraft(
+    val inputText: String = "",
+    val extractedPreviewUrl: String? = null,
+    val fromShareIntent: Boolean = false,
+    val selectedLanguage: String = "auto",
+    val validationError: String? = null
+)
+
+data class GeminiSettingsUiState(
+    val hasKey: Boolean = false,
+    val keyInput: String = "",
+    val models: List<GeminiModelInfo> = emptyList(),
+    val isFromCache: Boolean = false,
+    val updatedAtMs: Long? = null,
+    val selectedModelName: String? = null,
+    val searchQuery: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val catalogVerifiedAt: String = "",
+    val catalogValidUntil: String = "",
+    val catalogIsStale: Boolean = false,
+    val freeTierConfirmedInSession: Boolean = false,
+    val returnDocumentId: String? = null
+)
+
+data class ExportPayload(
+    val suggestedFileName: String,
+    val mimeType: String,
+    val content: String
+)
+
+sealed class UiEvent {
+    data class ShowSnackbar(val message: String) : UiEvent()
+    data class RequestExportFile(val payload: ExportPayload) : UiEvent()
+    data class SharePlainText(val subject: String, val text: String) : UiEvent()
+}
+
+data class PendingGeminiConsent(
+    val documentId: String,
+    val operation: GeminiOperation,
+    val model: GeminiModelInfo
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as Yt2TxtApplication
+    private val repository = app.repository
+    private val mediaSourceManager = app.mediaSourceManager
+    private val orchestrator = app.jobOrchestrator
+    private val geminiStore = app.geminiSettingsStore
+    private val geminiApi = app.geminiApiClient
+    private val geminiCatalog = app.geminiCatalog
+
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
+    val events = _events.asSharedFlow()
+
+    private val _destination = MutableStateFlow(DetailDestination.EMPTY)
+    val destination: StateFlow<DetailDestination> = _destination.asStateFlow()
+
+    private val _selectedDocumentId = MutableStateFlow<String?>(null)
+    val selectedDocumentId: StateFlow<String?> = _selectedDocumentId.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _matchingDocIds = MutableStateFlow<Set<String>?>(null)
+
+    private val _voiceLanguage = MutableStateFlow("auto")
+    val voiceLanguage: StateFlow<String> = _voiceLanguage.asStateFlow()
+
+    private val _prepareFile = MutableStateFlow(PrepareFileDraft())
+    val prepareFile: StateFlow<PrepareFileDraft> = _prepareFile.asStateFlow()
+
+    private val _prepareUrl = MutableStateFlow(PrepareUrlDraft())
+    val prepareUrl: StateFlow<PrepareUrlDraft> = _prepareUrl.asStateFlow()
+
+    private val _pendingGeminiConsent = MutableStateFlow<PendingGeminiConsent?>(null)
+    val pendingGeminiConsent: StateFlow<PendingGeminiConsent?> = _pendingGeminiConsent.asStateFlow()
+
+    private val _layoutMode = MutableStateFlow(
+        runCatching { FoldableLayoutMode.valueOf(geminiStore.getLayoutMode()) }.getOrDefault(FoldableLayoutMode.AUTO)
+    )
+    val layoutMode: StateFlow<FoldableLayoutMode> = _layoutMode.asStateFlow()
+
+    private val _themePreference = MutableStateFlow(
+        runCatching { ThemePreference.valueOf(geminiStore.getThemeMode()) }.getOrDefault(ThemePreference.SYSTEM)
+    )
+    val themePreference: StateFlow<ThemePreference> = _themePreference.asStateFlow()
+
+    private val _geminiSettings = MutableStateFlow(loadInitialGeminiSettings())
+    val geminiSettings: StateFlow<GeminiSettingsUiState> = _geminiSettings.asStateFlow()
+
+    val activeJob: StateFlow<ActiveJobUiState> = orchestrator.activeJob
+    val recordingState: StateFlow<RecordingState> = AudioRecordingService.state
+
+    val documents: StateFlow<List<TranscriptDocumentEntity>> = combine(
+        repository.observeAllDocuments(),
+        _searchQuery,
+        _matchingDocIds
+    ) { all, query, matchedIds ->
+        if (query.isBlank()) all
+        else {
+            val q = query.trim().lowercase()
+            all.filter { doc ->
+                (matchedIds != null && doc.id in matchedIds) ||
+                    doc.title.lowercase().contains(q) ||
+                    doc.previewLine.lowercase().contains(q)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedDocument: StateFlow<TranscriptDocumentEntity?> = _selectedDocumentId
+        .flatMapLatest { id -> if (id == null) flowOf(null) else repository.observeDocument(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val selectedCues: StateFlow<List<TranscriptCue>> = _selectedDocumentId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeCues(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedTranslationMap: StateFlow<Map<Int, String>> = selectedDocument
+        .flatMapLatest { doc ->
+            if (doc == null) flowOf(emptyMap())
+            else repository.observeTranslationMap(doc.id, doc.textVersion, doc.translationModel)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val selectedProofreadMap: StateFlow<Map<Int, String>> = selectedDocument
+        .flatMapLatest { doc ->
+            if (doc == null) flowOf(emptyMap())
+            else repository.observeProofreadMap(doc.id, doc.textVersion)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private var lastHandledIntentKey: String? = null
+    private var lastProcessedRecordingPath: String? = null
+
+    init {
+        // Automatically start transcription once voice recording transitions to FINISHED
+        viewModelScope.launch {
+            recordingState.collect { rec ->
+                if (rec.phase == RecordingPhase.FINISHED && !rec.outputFilePath.isNullOrBlank()) {
+                    if (lastProcessedRecordingPath != rec.outputFilePath) {
+                        lastProcessedRecordingPath = rec.outputFilePath
+                        val file = File(rec.outputFilePath)
+                        val title = "Голосовий запис (${TranscriptSegmenter.formatDisplayTime(rec.elapsedMs)})"
+                        val docId = orchestrator.startTranscriptionFromFile(
+                            sourceUri = null,
+                            localFilePath = file.absolutePath,
+                            displayName = title,
+                            sourceType = DocumentSourceType.MICROPHONE,
+                            requestedLanguage = _voiceLanguage.value,
+                            localMediaNote = "Голосовий запис збережено у приватному каталозі застосунку для прослуховування."
+                        )
+                        AudioRecordingService.resetState()
+                        openDocument(docId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadInitialGeminiSettings(): GeminiSettingsUiState {
+        val cache = geminiStore.loadModelCache()
+        val stale = geminiCatalog.isStale()
+        val cachedModels = if (stale) emptyList() else cache?.models.orEmpty()
+        val savedSelection = geminiStore.getSelectedModel()
+        val validSelection = savedSelection?.takeIf { sel ->
+            cachedModels.any { it.name == sel } && geminiCatalog.isAllowedFreeTierModel(sel)
+        }
+        return GeminiSettingsUiState(
+            hasKey = geminiStore.hasApiKey(),
+            models = cachedModels,
+            isFromCache = cachedModels.isNotEmpty(),
+            updatedAtMs = cache?.updatedAtMs,
+            selectedModelName = validSelection,
+            catalogVerifiedAt = geminiCatalog.verifiedAt,
+            catalogValidUntil = geminiCatalog.validUntil,
+            catalogIsStale = stale,
+            freeTierConfirmedInSession = geminiStore.freeTierConfirmedInSession
+        )
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+        viewModelScope.launch(Dispatchers.IO) {
+            if (query.isBlank()) {
+                _matchingDocIds.value = null
+            } else {
+                _matchingDocIds.value = repository.searchDocumentIds(query)
+            }
+        }
+    }
+
+    fun setLayoutMode(mode: FoldableLayoutMode) {
+        _layoutMode.value = mode
+        geminiStore.setLayoutMode(mode.name)
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        _themePreference.value = pref
+        geminiStore.setThemeMode(pref.name)
+    }
+
+    fun openHome() {
+        _destination.value = DetailDestination.EMPTY
+    }
+
+    fun openDocument(documentId: String) {
+        _selectedDocumentId.value = documentId
+        _destination.value = DetailDestination.DOCUMENT
+    }
+
+    fun openPrepareVoice() {
+        _destination.value = DetailDestination.PREPARE_VOICE
+    }
+
+    fun openPrepareUrl(prefillText: String? = null, fromShare: Boolean = false) {
+        if (prefillText != null) {
+            val extracted = UrlValidator.extractFirstUrl(prefillText)
+            _prepareUrl.value = PrepareUrlDraft(
+                inputText = extracted ?: prefillText.trim(),
+                extractedPreviewUrl = extracted,
+                fromShareIntent = fromShare,
+                selectedLanguage = _prepareUrl.value.selectedLanguage,
+                validationError = if (extracted == null && fromShare) "У поширеному тексті не знайдено коректного HTTPS-посилання." else null
+            )
+        }
+        _destination.value = DetailDestination.PREPARE_URL
+    }
+
+    fun openGeminiSettings(returnToDocumentId: String? = null) {
+        _geminiSettings.update { it.copy(returnDocumentId = returnToDocumentId) }
+        _destination.value = DetailDestination.SETTINGS_GEMINI
+    }
+
+    fun closeGeminiSettings() {
+        val ret = _geminiSettings.value.returnDocumentId
+        _geminiSettings.update { it.copy(returnDocumentId = null) }
+        if (!ret.isNullOrBlank()) {
+            openDocument(ret)
+        } else if (_selectedDocumentId.value != null) {
+            _destination.value = DetailDestination.DOCUMENT
+        } else {
+            _destination.value = DetailDestination.EMPTY
+        }
+    }
+
+    fun setVoiceLanguage(lang: String) {
+        _voiceLanguage.value = lang
+    }
+
+    fun startVoiceRecording() {
+        if (orchestrator.isBusy()) {
+            emitSnackbar("Зараз виконується інша задача розпізнавання. Завершіть або скасуйте її перед записом.")
+            return
+        }
+        lastProcessedRecordingPath = null
+        val file = mediaSourceManager.newRecordingFile()
+        AudioRecordingService.start(app, file)
+    }
+
+    fun pauseVoiceRecording() = AudioRecordingService.pause(app)
+    fun resumeVoiceRecording() = AudioRecordingService.resume(app)
+    fun finishVoiceRecording() = AudioRecordingService.finish(app)
+    fun cancelVoiceRecording() = AudioRecordingService.cancelRecording(app)
+
+    fun onFilePicked(uri: Uri) {
+        _destination.value = DetailDestination.PREPARE_FILE
+        _prepareFile.value = PrepareFileDraft(isImporting = true, selectedLanguage = _prepareFile.value.selectedLanguage)
+        viewModelScope.launch {
+            try {
+                val imported = mediaSourceManager.prepareLocalUri(uri)
+                _prepareFile.update {
+                    it.copy(source = imported, isImporting = false, error = null)
+                }
+            } catch (e: Exception) {
+                _prepareFile.update {
+                    it.copy(isImporting = false, error = e.message ?: "Не вдалося відкрити файл.")
+                }
+            }
+        }
+    }
+
+    fun setFileLanguage(lang: String) {
+        _prepareFile.update { it.copy(selectedLanguage = lang) }
+    }
+
+    fun startFileTranscription() {
+        val draft = _prepareFile.value
+        val src = draft.source ?: return
+        if (orchestrator.isBusy()) {
+            emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
+            return
+        }
+        val docId = orchestrator.startTranscriptionFromFile(
+            sourceUri = src.persistedUri?.let { Uri.parse(it) },
+            localFilePath = src.localCopyPath,
+            displayName = src.displayName,
+            sourceType = DocumentSourceType.LOCAL_FILE,
+            requestedLanguage = draft.selectedLanguage,
+            localMediaNote = src.copiedReason
+        )
+        _prepareFile.value = PrepareFileDraft()
+        openDocument(docId)
+    }
+
+    fun updateUrlInput(text: String) {
+        val extracted = UrlValidator.extractFirstUrl(text) ?: text.trim().takeIf { it.isNotBlank() }
+        _prepareUrl.update {
+            it.copy(
+                inputText = text,
+                extractedPreviewUrl = extracted,
+                validationError = null
+            )
+        }
+    }
+
+    fun setUrlLanguage(lang: String) {
+        _prepareUrl.update { it.copy(selectedLanguage = lang) }
+    }
+
+    fun startUrlTranscription() {
+        val draft = _prepareUrl.value
+        val candidate = draft.extractedPreviewUrl ?: draft.inputText.trim()
+        when (val validation = UrlValidator.validateUrlSyntax(candidate)) {
+            is UrlValidationResult.Invalid -> {
+                _prepareUrl.update { it.copy(validationError = validation.reason) }
+            }
+            is UrlValidationResult.Valid -> {
+                if (orchestrator.isBusy()) {
+                    emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
+                    return
+                }
+                val docId = orchestrator.startTranscriptionFromUrl(
+                    url = validation.normalizedUrl,
+                    isYouTube = validation.isYouTube,
+                    requestedLanguage = draft.selectedLanguage
+                )
+                _prepareUrl.value = PrepareUrlDraft()
+                openDocument(docId)
+            }
+        }
+    }
+
+    fun handleIncomingShare(intentKey: String, uri: Uri?, sharedText: String?) {
+        if (intentKey == lastHandledIntentKey) return
+        lastHandledIntentKey = intentKey
+        if (uri != null) {
+            onFilePicked(uri)
+        } else if (!sharedText.isNullOrBlank()) {
+            openPrepareUrl(prefillText = sharedText, fromShare = true)
+        }
+    }
+
+    fun cancelActiveJob() = orchestrator.cancelActiveJob()
+
+    fun retryDocument(documentId: String, manualLanguage: String? = null) {
+        orchestrator.retryOrSelectLanguage(documentId, manualLanguage)
+    }
+
+    fun renameDocument(documentId: String, newTitle: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.renameDocument(documentId, newTitle)
+        }
+    }
+
+    fun deleteLocalMediaOnly(documentId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteLocalMediaCopyOnly(documentId)
+            emitSnackbar("Локальну копію аудіо видалено. Текст збережено.")
+        }
+    }
+
+    fun deleteDocument(documentId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_selectedDocumentId.value == documentId) {
+                _selectedDocumentId.value = null
+                _destination.value = DetailDestination.EMPTY
+            }
+            repository.deleteDocumentCompletely(documentId)
+            emitSnackbar("Запис видалено.")
+        }
+    }
+
+    fun isPlayableMediaAvailable(doc: TranscriptDocumentEntity): Boolean {
+        return mediaSourceManager.isPlayableSourceAvailable(doc.localMediaPath, doc.sourceUri)
+    }
+
+    // --- Export & Share ---
+
+    fun exportDocument(
+        doc: TranscriptDocumentEntity,
+        cues: List<TranscriptCue>,
+        translationMap: Map<Int, String>,
+        format: String
+    ) {
+        val baseName = sanitizeFileName(doc.title)
+        val payload = when (format) {
+            "txt" -> ExportPayload("$baseName.txt", "text/plain", TranscriptSegmenter.exportTxt(cues))
+            "srt" -> ExportPayload("$baseName.srt", "application/x-subrip", TranscriptSegmenter.exportSrt(cues))
+            "json" -> ExportPayload(
+                "$baseName.json",
+                "application/json",
+                TranscriptSegmenter.exportYt2TxtJson(doc.detectedLanguage ?: doc.requestedLanguage, cues)
+            )
+            "uk.txt" -> {
+                val translatedCues = cues.map { it.copy(text = translationMap[it.segmentId] ?: it.text) }
+                ExportPayload("$baseName.uk.txt", "text/plain", TranscriptSegmenter.exportTxt(translatedCues))
+            }
+            "uk.srt" -> {
+                val translatedCues = cues.map { it.copy(text = translationMap[it.segmentId] ?: it.text) }
+                ExportPayload("$baseName.uk.srt", "application/x-subrip", TranscriptSegmenter.exportSrt(translatedCues))
+            }
+            "summary.txt" -> ExportPayload(
+                "$baseName.summary.txt",
+                "text/plain",
+                (doc.summaryText.orEmpty().trim() + "\n")
+            )
+            else -> return
+        }
+        viewModelScope.launch {
+            _events.emit(UiEvent.RequestExportFile(payload))
+        }
+    }
+
+    fun writeExportToUri(uri: Uri, content: String) {
+        viewModelScope.launch {
+            try {
+                mediaSourceManager.writeUtf8ToUri(uri, content)
+                emitSnackbar("Файл успішно збережено.")
+            } catch (e: Exception) {
+                emitSnackbar("Помилка збереження: ${e.message}")
+            }
+        }
+    }
+
+    fun shareText(title: String, text: String) {
+        viewModelScope.launch {
+            _events.emit(UiEvent.SharePlainText(title, text))
+        }
+    }
+
+    // --- Gemini Settings & Actions ---
+
+    fun updateGeminiKeyInput(value: String) {
+        _geminiSettings.update { it.copy(keyInput = value, errorMessage = null, infoMessage = null) }
+    }
+
+    fun updateGeminiModelSearch(query: String) {
+        _geminiSettings.update { it.copy(searchQuery = query) }
+    }
+
+    fun verifyKeyAndRefreshModels(useEnteredKey: Boolean) {
+        viewModelScope.launch {
+            val entered = _geminiSettings.value.keyInput.trim()
+            val keyToUse = if (useEnteredKey && entered.isNotEmpty()) {
+                entered
+            } else {
+                geminiStore.getApiKey().orEmpty()
+            }
+
+            if (keyToUse.isBlank()) {
+                _geminiSettings.update { it.copy(errorMessage = "Введіть API-ключ Gemini.") }
+                return@launch
+            }
+
+            _geminiSettings.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+
+            try {
+                val rawModels = geminiApi.listAllModels(keyToUse)
+                when (val validated = geminiCatalog.filterLiveModels(rawModels)) {
+                    is CatalogValidationResult.StaleCatalog -> {
+                        _geminiSettings.update {
+                            it.copy(
+                                isLoading = false,
+                                models = emptyList(),
+                                selectedModelName = null,
+                                catalogIsStale = true,
+                                errorMessage = "Метадані тарифів Free Tier застаріли (чинні до ${validated.validUntil}). Генерацію заблоковано до оновлення метаданих."
+                            )
+                        }
+                    }
+                    is CatalogValidationResult.Valid -> {
+                        if (useEnteredKey && entered.isNotEmpty()) {
+                            geminiStore.saveApiKey(entered)
+                        }
+                        val now = System.currentTimeMillis()
+                        val cache = CachedGeminiModels(
+                            models = validated.eligibleModels,
+                            updatedAtMs = now,
+                            catalogVerifiedAt = validated.catalogVerifiedAt,
+                            catalogValidUntil = validated.catalogValidUntil
+                        )
+                        geminiStore.saveModelCache(cache)
+
+                        // Revalidate previously selected model; if missing, force re-selection!
+                        val prevSelection = geminiStore.getSelectedModel()
+                        val stillAvailable = prevSelection?.takeIf { sel ->
+                            validated.eligibleModels.any { it.name == sel }
+                        }
+                        if (prevSelection != null && stillAvailable == null) {
+                            geminiStore.saveSelectedModel(null)
+                        }
+
+                        val info = buildString {
+                            append("Знайдено ${validated.eligibleModels.size} безкоштовних текстових моделей Gemini. ")
+                            append("Виключено: ${validated.excludedNonTextCount} нетекстових, ${validated.excludedPaidOrUnknownCount} платних або непідтверджених.")
+                            if (prevSelection != null && stillAvailable == null) {
+                                append(" Попередньо обрана модель зникла зі списку — оберіть модель заново.")
+                            }
+                        }
+
+                        _geminiSettings.update {
+                            it.copy(
+                                hasKey = geminiStore.hasApiKey(),
+                                keyInput = "",
+                                models = validated.eligibleModels,
+                                isFromCache = false,
+                                updatedAtMs = now,
+                                selectedModelName = stillAvailable,
+                                isLoading = false,
+                                catalogIsStale = false,
+                                freeTierConfirmedInSession = geminiStore.freeTierConfirmedInSession,
+                                infoMessage = info,
+                                errorMessage = if (validated.eligibleModels.isEmpty()) {
+                                    "Для цього ключа не знайдено жодної текстової моделі з підтвердженим Free Tier."
+                                } else null
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Never invent model names on error!
+                _geminiSettings.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Не вдалося перевірити ключ або отримати список моделей."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectGeminiModel(modelName: String) {
+        if (!geminiCatalog.isAllowedFreeTierModel(modelName)) {
+            _geminiSettings.update { it.copy(errorMessage = "Ця модель не дозволена для режиму Free Tier.") }
+            return
+        }
+        geminiStore.saveSelectedModel(modelName)
+        _geminiSettings.update { it.copy(selectedModelName = modelName, errorMessage = null) }
+    }
+
+    fun deleteGeminiKey() {
+        geminiStore.clearAllGeminiData()
+        _geminiSettings.update {
+            it.copy(
+                hasKey = false,
+                keyInput = "",
+                models = emptyList(),
+                isFromCache = false,
+                updatedAtMs = null,
+                selectedModelName = null,
+                freeTierConfirmedInSession = false,
+                errorMessage = null,
+                infoMessage = "Ключ, кеш моделей, вибір і підтвердження тарифу видалено."
+            )
+        }
+    }
+
+    fun requestGeminiAction(doc: TranscriptDocumentEntity, operation: GeminiOperation) {
+        if (operation == GeminiOperation.TRANSLATE_UK && doc.detectedLanguage.equals("uk", ignoreCase = true)) {
+            emitSnackbar("Оригінал уже українською мовою — переклад не потрібен.")
+            return
+        }
+
+        if (!geminiStore.hasApiKey()) {
+            openGeminiSettings(returnToDocumentId = doc.id)
+            emitSnackbar("Додайте API-ключ Gemini та оберіть модель — після цього ви повернетеся до цього документа.")
+            return
+        }
+
+        val state = _geminiSettings.value
+        if (state.catalogIsStale) {
+            openGeminiSettings(returnToDocumentId = doc.id)
+            emitSnackbar("Метадані тарифів Free Tier застаріли — генерацію заблоковано.")
+            return
+        }
+
+        val selectedModel = state.models.firstOrNull { it.name == state.selectedModelName }
+        if (selectedModel == null) {
+            openGeminiSettings(returnToDocumentId = doc.id)
+            emitSnackbar("Оберіть модель Gemini Free Tier у налаштуваннях.")
+            return
+        }
+
+        // Always open explicit consent & Free Tier check dialog before transmitting text
+        _pendingGeminiConsent.value = PendingGeminiConsent(
+            documentId = doc.id,
+            operation = operation,
+            model = selectedModel
+        )
+    }
+
+    fun dismissGeminiConsent() {
+        _pendingGeminiConsent.value = null
+    }
+
+    fun confirmAndStartGemini(freeTierConfirmed: Boolean, dataConsentAccepted: Boolean) {
+        val pending = _pendingGeminiConsent.value ?: return
+        if (!freeTierConfirmed || !dataConsentAccepted) return
+
+        geminiStore.confirmFreeTierForSession()
+        _geminiSettings.update { it.copy(freeTierConfirmedInSession = true) }
+        _pendingGeminiConsent.value = null
+
+        orchestrator.startGeminiOperation(
+            documentId = pending.documentId,
+            operation = pending.operation,
+            model = pending.model,
+            dataSharingConsentGiven = true
+        )
+    }
+
+    private fun emitSnackbar(message: String) {
+        viewModelScope.launch {
+            _events.emit(UiEvent.ShowSnackbar(message))
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+        return cleaned.take(60).ifBlank { "transcript" }
+    }
+}
