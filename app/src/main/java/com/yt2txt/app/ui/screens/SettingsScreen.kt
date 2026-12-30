@@ -49,10 +49,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -94,6 +96,22 @@ fun SettingsScreen(
     var showKeyPlain by rememberSaveable { mutableStateOf(false) }
     var replacingKey by rememberSaveable { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val appVersionLabel = remember(context) {
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            "v${info.versionName ?: "1.0.0"} (збірка $code)"
+        } catch (_: Exception) {
+            "v1.0.0"
+        }
+    }
+
     val filteredModels = state.models.filter { m ->
         val q = state.searchQuery.trim().lowercase()
         q.isEmpty() ||
@@ -129,6 +147,33 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // App version header
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "YT2TXT",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Версія $appVersionLabel",
+                            style = TabularTimestampStyle,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
             // Pixel Fold 2023 & Theme section
             item {
                 Text(
@@ -283,7 +328,7 @@ fun SettingsScreen(
             // Gemini Free Tier section
             item {
                 Text(
-                    text = "Gemini API (лише Free Tier)",
+                    text = "Gemini API (Free Tier)",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() }
                 )
@@ -292,34 +337,22 @@ fun SettingsScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Як перевірити тариф свого ключа:",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = "1. Відкрийте Google AI Studio → Projects (https://aistudio.google.com/projects).\n" +
-                                "2. Переконайтеся, що Billing Tier саме проєкту цього API-ключа встановлено як Free.\n" +
-                                "3. Повернення моделі в /v1beta/models не гарантує безкоштовний тариф чи наявну квоту. YT2TXT дозволяє вибирати лише перетин живого списку API із підтвердженими безкоштовними текстовими моделями.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = "Метадані тарифів перевірено: ${state.catalogVerifiedAt}, дійсні до: ${state.catalogValidUntil} (джерело: ai.google.dev/gemini-api/docs/pricing).",
-                            style = TabularTimestampStyle,
-                            color = if (state.catalogIsStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text(
-                            text = "Увага (Free Tier): у безкоштовному режимі Google може використовувати надісланий текст для покращення продуктів, і його можуть переглядати люди. Аудіо, відео, назви файлів, URL та решта історії залишаються на пристрої.",
+                            text = "Перевірте тариф проєкту (Free) у Google AI Studio → Projects (aistudio.google.com/projects). Передається лише текст сегментів; на Free Tier Google може використовувати його для покращення сервісів.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Тарифи перевірено: ${state.catalogVerifiedAt} (до ${state.catalogValidUntil})",
+                            style = TabularTimestampStyle,
+                            color = if (state.catalogIsStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onDataConsentChange(!state.dataConsentAccepted) }
-                                .padding(vertical = 2.dp)
                         ) {
                             Checkbox(
                                 checked = state.dataConsentAccepted,
@@ -327,7 +360,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Я погоджуюся передавати тексти документів до Google Gemini API (діє для всіх текстів).",
+                                text = "Погоджуюся передавати тексти до Google Gemini API (для всіх записів)",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -336,7 +369,6 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onFreeTierConfirmedChange(!state.freeTierConfirmedInSession) }
-                                .padding(vertical = 2.dp)
                         ) {
                             Checkbox(
                                 checked = state.freeTierConfirmedInSession,
@@ -344,7 +376,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Я перевірив(ла) у Google AI Studio → Projects, що проєкт цього ключа працює на Free Tier (для поточного сеансу).",
+                                text = "Підтверджую Free Tier проєкту ключа (на цей сеанс)",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
