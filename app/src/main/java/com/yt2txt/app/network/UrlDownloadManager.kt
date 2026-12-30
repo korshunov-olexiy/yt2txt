@@ -249,14 +249,14 @@ class UrlDownloadManager(
     }
 
     private fun ensureDiskSpace(dir: File, neededBytes: Long) {
-        try {
-            val stat = StatFs(dir.absolutePath)
-            if (stat.availableBytes < neededBytes + MIN_FREE_MARGIN_BYTES) {
-                throw MediaDownloadException("Недостатньо вільного місця на пристрої для завантаження файлу.")
-            }
-        } catch (e: MediaDownloadException) {
-            throw e
-        } catch (_: Exception) {
+        val available = try {
+            val statBytes = StatFs(dir.absolutePath).availableBytes
+            if (statBytes > 0L) statBytes else dir.usableSpace
+        } catch (_: Throwable) {
+            dir.usableSpace
+        }
+        if (available > 0L && available < neededBytes + MIN_FREE_MARGIN_BYTES) {
+            throw MediaDownloadException("Недостатньо вільного місця на пристрої для завантаження файлу.")
         }
     }
 }
