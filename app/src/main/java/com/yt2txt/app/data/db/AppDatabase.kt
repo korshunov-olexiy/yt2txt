@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         GeminiSegmentOutputEntity::class
     ],
     version = 1,
-    exportSchema = true
+    exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun transcriptDao(): TranscriptDao
