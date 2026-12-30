@@ -376,7 +376,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Підтверджую Free Tier проєкту ключа (на цей сеанс)",
+                                text = "Підтверджую Free Tier проєкту ключа (діє для всіх сеансів)",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

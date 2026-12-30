@@ -30,23 +30,23 @@ class GeminiSettingsStore(context: Context) {
         private const val KEY_THEME_MODE = "ui_theme_mode"
         private const val KEY_YTDLP_CHANNEL = "ytdlp_update_channel"
         private const val KEY_DATA_CONSENT_ACCEPTED = "gemini_data_consent_accepted"
+        private const val KEY_FREE_TIER_CONFIRMED = "gemini_free_tier_confirmed"
         private const val GCM_TAG_BITS = 128
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
-    // Per-session confirmation (reset on process restart, key delete, or key replacement)
-    @Volatile
-    var freeTierConfirmedInSession: Boolean = false
-        private set
+    // Persisted Free Tier confirmation across sessions (reset on key delete or key replacement)
+    val freeTierConfirmedInSession: Boolean
+        get() = prefs.getBoolean(KEY_FREE_TIER_CONFIRMED, false)
 
     fun confirmFreeTierForSession() {
-        freeTierConfirmedInSession = true
+        prefs.edit().putBoolean(KEY_FREE_TIER_CONFIRMED, true).apply()
     }
 
     fun revokeSessionConfirmation() {
-        freeTierConfirmedInSession = false
+        prefs.edit().putBoolean(KEY_FREE_TIER_CONFIRMED, false).apply()
     }
 
     fun isDataConsentAccepted(): Boolean = prefs.getBoolean(KEY_DATA_CONSENT_ACCEPTED, false)
@@ -63,9 +63,8 @@ class GeminiSettingsStore(context: Context) {
         val encrypted = encrypt(clean)
         prefs.edit()
             .putString(KEY_API_KEY_ENC, encrypted)
+            .putBoolean(KEY_FREE_TIER_CONFIRMED, false)
             .apply()
-        // Replacing key resets session Free Tier confirmation until verified/confirmed again
-        freeTierConfirmedInSession = false
     }
 
     fun getApiKey(): String? {
@@ -107,12 +106,12 @@ class GeminiSettingsStore(context: Context) {
      * Wipes key, model cache, selected model, and Free Tier confirmation completely.
      */
     fun clearAllGeminiData() {
-        freeTierConfirmedInSession = false
         prefs.edit()
             .remove(KEY_API_KEY_ENC)
             .remove(KEY_MODEL_CACHE)
             .remove(KEY_SELECTED_MODEL)
             .remove(KEY_DATA_CONSENT_ACCEPTED)
+            .remove(KEY_FREE_TIER_CONFIRMED)
             .apply()
     }
 
