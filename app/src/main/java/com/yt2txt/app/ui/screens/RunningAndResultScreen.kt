@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -113,7 +115,7 @@ private enum class ResultTab {
     SUMMARY
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DocumentDetailScreen(
     doc: TranscriptDocumentEntity,
@@ -475,18 +477,18 @@ fun DocumentDetailScreen(
             }
 
             // Mode switcher: Оригінал / Переклад (+ Конспект if created)
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
                     selected = selectedTab == ResultTab.ORIGINAL,
                     onClick = { selectedTab = ResultTab.ORIGINAL },
-                    label = { Text("Оригінал") },
-                    modifier = Modifier.height(44.dp)
+                    label = { Text("Оригінал", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.heightIn(min = 44.dp)
                 )
                 FilterChip(
                     selected = selectedTab == ResultTab.TRANSLATION,
@@ -494,34 +496,35 @@ fun DocumentDetailScreen(
                     enabled = hasTranslation,
                     label = {
                         val suffix = if (doc.translationStatus == "PARTIAL") " (${translationMap.size}/${cues.size})" else ""
-                        Text("Переклад$suffix")
+                        Text("Переклад$suffix", maxLines = 1, softWrap = false)
                     },
-                    modifier = Modifier.height(44.dp)
+                    modifier = Modifier.heightIn(min = 44.dp)
                 )
                 if (hasSummary) {
                     FilterChip(
                         selected = selectedTab == ResultTab.SUMMARY,
                         onClick = { selectedTab = ResultTab.SUMMARY },
-                        label = { Text("Конспект") },
-                        modifier = Modifier.height(44.dp)
+                        label = { Text("Конспект", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 44.dp)
                     )
                 }
                 if (hasProofread && selectedTab == ResultTab.ORIGINAL) {
                     FilterChip(
                         selected = useProofread,
                         onClick = { useProofread = !useProofread },
-                        label = { Text("Виправлений") },
-                        modifier = Modifier.height(44.dp)
+                        label = { Text("Виправлений", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 44.dp)
                     )
                 }
             }
 
             // Action toolbar: Копіювати, Поділитися, Експорт, Gemini
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 AssistChip(
                     onClick = {
@@ -531,7 +534,7 @@ fun DocumentDetailScreen(
                         }
                         clipboard.setText(AnnotatedString(text))
                     },
-                    label = { Text("Копіювати") },
+                    label = { Text("Копіювати", maxLines = 1, softWrap = false) },
                     leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) }
                 )
                 AssistChip(
@@ -542,13 +545,13 @@ fun DocumentDetailScreen(
                         }
                         onShare(doc.title, text)
                     },
-                    label = { Text("Поділитися") },
+                    label = { Text("Поділитися", maxLines = 1, softWrap = false) },
                     leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) }
                 )
                 Box {
                     AssistChip(
                         onClick = { showExportMenu = true },
-                        label = { Text("Експорт") },
+                        label = { Text("Експорт", maxLines = 1, softWrap = false) },
                         leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     )
                     DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
@@ -568,7 +571,7 @@ fun DocumentDetailScreen(
                     AssistChip(
                         onClick = { showGeminiMenu = true },
                         enabled = !isRunningThisDoc,
-                        label = { Text("Gemini") },
+                        label = { Text("Gemini", maxLines = 1, softWrap = false) },
                         leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     )
                     DropdownMenu(expanded = showGeminiMenu, onDismissRequest = { showGeminiMenu = false }) {
@@ -813,7 +816,7 @@ private fun ExecutionScreen(
                             .weight(1f)
                             .heightIn(min = 48.dp)
                     ) {
-                        Text("Скасувати")
+                        Text("Скасувати", maxLines = 1, softWrap = false)
                     }
                     FilledTonalButton(
                         onClick = onBack,
@@ -821,7 +824,7 @@ private fun ExecutionScreen(
                             .weight(1f)
                             .heightIn(min = 48.dp)
                     ) {
-                        Text("До історії")
+                        Text("До історії", maxLines = 1, softWrap = false)
                     }
                 }
             } else if (docStatus == DocumentStatus.NEEDS_MANUAL_LANGUAGE) {

@@ -2,6 +2,8 @@ package com.yt2txt.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,7 +57,7 @@ import com.yt2txt.app.ui.components.LanguageSelectorRow
 import com.yt2txt.app.ui.components.LiveLevelMeter
 import com.yt2txt.app.ui.theme.TabularTimerStyle
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PrepareVoiceScreen(
     recordingState: RecordingState,
@@ -192,29 +194,26 @@ fun PrepareVoiceScreen(
                     }
                 }
                 RecordingPhase.RECORDING -> {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FilledTonalButton(
                             onClick = onPause,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
+                            modifier = Modifier.heightIn(min = 52.dp)
                         ) {
                             Icon(Icons.Default.Pause, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Пауза")
+                            Text("Пауза", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onFinish,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
+                            modifier = Modifier.heightIn(min = 52.dp)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Завершити")
+                            Text("Завершити", maxLines = 1, softWrap = false)
                         }
                     }
                     OutlinedButton(
@@ -225,33 +224,30 @@ fun PrepareVoiceScreen(
                     ) {
                         Icon(Icons.Default.Close, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Скасувати запис")
+                        Text("Скасувати запис", maxLines = 1, softWrap = false)
                     }
                 }
                 RecordingPhase.PAUSED -> {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FilledTonalButton(
                             onClick = onResume,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
+                            modifier = Modifier.heightIn(min = 52.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Продовжити")
+                            Text("Продовжити", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onFinish,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
+                            modifier = Modifier.heightIn(min = 52.dp)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Розпізнати")
+                            Text("Розпізнати", maxLines = 1, softWrap = false)
                         }
                     }
                     OutlinedButton(
@@ -262,7 +258,7 @@ fun PrepareVoiceScreen(
                     ) {
                         Icon(Icons.Default.Close, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Скасувати запис")
+                        Text("Скасувати запис", maxLines = 1, softWrap = false)
                     }
                 }
                 RecordingPhase.FINISHED -> {

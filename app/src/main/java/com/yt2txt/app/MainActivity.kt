@@ -265,13 +265,13 @@ private fun Yt2TxtAppRoot(
                         onOpenFile = openFilePicker,
                         onPasteUrl = { viewModel.openPrepareUrl() },
                         modifier = Modifier
-                            .width(340.dp)
+                            .weight(0.38f)
                             .fillMaxHeight()
                     )
                     VerticalDivider()
                     Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.62f)
                             .fillMaxHeight()
                     ) {
                         DetailPaneRouter(

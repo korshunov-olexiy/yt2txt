@@ -3,10 +3,13 @@ package com.yt2txt.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -94,6 +97,7 @@ fun languageDisplayLabel(code: String?): String = when (code?.lowercase()) {
     else -> code.uppercase()
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LanguageSelectorRow(
     selectedLanguage: String,
@@ -107,16 +111,23 @@ fun LanguageSelectorRow(
         add("en" to "Англійська")
         add("ru" to "Російська")
     }
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         options.forEach { (code, label) ->
             FilterChip(
                 selected = selectedLanguage.equals(code, ignoreCase = true),
                 onClick = { onSelect(code) },
-                label = { Text(label) },
-                modifier = Modifier.height(48.dp)
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             )
         }
     }

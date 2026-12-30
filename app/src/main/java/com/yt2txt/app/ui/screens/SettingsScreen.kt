@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,6 +56,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yt2txt.app.gemini.GeminiModelInfo
 import com.yt2txt.app.network.YtDlpUpdateChannel
@@ -66,7 +70,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: GeminiSettingsUiState,
@@ -101,7 +105,9 @@ fun SettingsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = if (state.returnDocumentId != null) "Налаштування → Gemini (повернення до документа)" else "Налаштування → Gemini",
+                        text = if (state.returnDocumentId != null) "Налаштування → Gemini" else "Налаштування",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.semantics { heading() }
                     )
                 },
@@ -128,51 +134,53 @@ fun SettingsScreen(
                     modifier = Modifier.semantics { heading() }
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
                         selected = layoutMode == FoldableLayoutMode.AUTO,
                         onClick = { onLayoutModeChange(FoldableLayoutMode.AUTO) },
-                        label = { Text("Авто (Fold)") },
-                        modifier = Modifier.height(48.dp)
+                        label = { Text("Авто (Fold)", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = layoutMode == FoldableLayoutMode.COMPACT_SINGLE,
                         onClick = { onLayoutModeChange(FoldableLayoutMode.COMPACT_SINGLE) },
-                        label = { Text("Складений") },
-                        modifier = Modifier.height(48.dp)
+                        label = { Text("Складений", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = layoutMode == FoldableLayoutMode.FOLD_DUAL_PANE,
                         onClick = { onLayoutModeChange(FoldableLayoutMode.FOLD_DUAL_PANE) },
-                        label = { Text("Розкладений") },
-                        modifier = Modifier.height(48.dp)
+                        label = { Text("Розкладений", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
                         selected = themePreference == ThemePreference.SYSTEM,
                         onClick = { onThemeChange(ThemePreference.SYSTEM) },
-                        label = { Text("Системна") },
-                        modifier = Modifier.height(48.dp)
+                        label = { Text("Системна", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = themePreference == ThemePreference.LIGHT,
                         onClick = { onThemeChange(ThemePreference.LIGHT) },
-                        label = { Text("Світла") },
-                        modifier = Modifier.height(48.dp)
+                        label = { Text("Світла", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = themePreference == ThemePreference.DARK,
                         onClick = { onThemeChange(ThemePreference.DARK) },
-                        label = { Text("Темна") },
-                        modifier = Modifier.height(48.dp)
+                        label = { Text("Темна", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
             }
@@ -209,23 +217,24 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FilterChip(
                                 selected = ytDlpState.channel == YtDlpUpdateChannel.STABLE,
                                 onClick = { onYtDlpChannelChange(YtDlpUpdateChannel.STABLE) },
                                 enabled = !ytDlpState.isUpdating,
-                                label = { Text("Stable") },
-                                modifier = Modifier.height(48.dp)
+                                label = { Text("Stable", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             )
                             FilterChip(
                                 selected = ytDlpState.channel == YtDlpUpdateChannel.NIGHTLY,
                                 onClick = { onYtDlpChannelChange(YtDlpUpdateChannel.NIGHTLY) },
                                 enabled = !ytDlpState.isUpdating,
-                                label = { Text("Nightly") },
-                                modifier = Modifier.height(48.dp)
+                                label = { Text("Nightly", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
                         Button(
@@ -317,42 +326,41 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.titleSmall
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = { onVerifyAndRefresh(false) },
-                                    enabled = !state.isLoading,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Оновити моделі")
-                                }
-                                FilledTonalButton(
-                                    onClick = { replacingKey = true },
-                                    enabled = !state.isLoading,
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text("Замінити")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    replacingKey = false
-                                    onDeleteKey()
-                                },
+                            Button(
+                                onClick = { onVerifyAndRefresh(false) },
                                 enabled = !state.isLoading,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
+                                Icon(Icons.Default.Refresh, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Видалити ключ і скинути кеш")
+                                Text("Оновити моделі", maxLines = 1, softWrap = false)
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { replacingKey = true },
+                                    enabled = !state.isLoading,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Замінити ключ", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        replacingKey = false
+                                        onDeleteKey()
+                                    },
+                                    enabled = !state.isLoading,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Видалити ключ", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -375,26 +383,29 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    onVerifyAndRefresh(true)
-                                    replacingKey = false
-                                },
-                                enabled = !state.isLoading && state.keyInput.isNotBlank(),
+                        Button(
+                            onClick = {
+                                onVerifyAndRefresh(true)
+                                replacingKey = false
+                            },
+                            enabled = !state.isLoading && state.keyInput.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                        ) {
+                            Text(
+                                text = "Перевірити ключ та оновити моделі",
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        if (replacingKey) {
+                            OutlinedButton(
+                                onClick = { replacingKey = false },
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp)
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                             ) {
-                                Text("Перевірити ключ та оновити моделі")
-                            }
-                            if (replacingKey) {
-                                OutlinedButton(
-                                    onClick = { replacingKey = false },
-                                    modifier = Modifier.heightIn(min = 52.dp)
-                                ) {
-                                    Text("Скасувати")
-                                }
+                                Text("Скасувати", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -441,10 +452,10 @@ fun SettingsScreen(
 
             // Models search & status header
             item {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Доступні моделі Free Tier (${filteredModels.size})",
