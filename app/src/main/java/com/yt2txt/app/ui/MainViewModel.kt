@@ -89,6 +89,7 @@ data class GeminiSettingsUiState(
     val catalogValidUntil: String = "",
     val catalogIsStale: Boolean = false,
     val freeTierConfirmedInSession: Boolean = false,
+    val dataConsentAccepted: Boolean = false,
     val returnDocumentId: String? = null
 )
 
@@ -255,7 +256,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catalogVerifiedAt = geminiCatalog.verifiedAt,
             catalogValidUntil = geminiCatalog.validUntil,
             catalogIsStale = stale,
-            freeTierConfirmedInSession = geminiStore.freeTierConfirmedInSession
+            freeTierConfirmedInSession = geminiStore.freeTierConfirmedInSession,
+            dataConsentAccepted = geminiStore.isDataConsentAccepted()
         )
     }
 
@@ -708,6 +710,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _geminiSettings.update { it.copy(selectedModelName = modelName, errorMessage = null) }
     }
 
+    fun setDataConsentAccepted(accepted: Boolean) {
+        geminiStore.setDataConsentAccepted(accepted)
+        _geminiSettings.update { it.copy(dataConsentAccepted = accepted) }
+    }
+
+    fun setFreeTierConfirmedInSession(confirmed: Boolean) {
+        if (confirmed) {
+            geminiStore.confirmFreeTierForSession()
+        } else {
+            geminiStore.revokeSessionConfirmation()
+        }
+        _geminiSettings.update { it.copy(freeTierConfirmedInSession = confirmed) }
+    }
+
     fun deleteGeminiKey() {
         geminiStore.clearAllGeminiData()
         _geminiSettings.update {
@@ -719,6 +735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 updatedAtMs = null,
                 selectedModelName = null,
                 freeTierConfirmedInSession = false,
+                dataConsentAccepted = false,
                 errorMessage = null,
                 infoMessage = "Ключ, кеш моделей, вибір і підтвердження тарифу видалено."
             )
@@ -751,7 +768,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Always open explicit consent & Free Tier check dialog before transmitting text
+        // If user already accepted global data-sharing consent in Settings AND confirmed Free Tier in this session, run directly!
+        if (state.dataConsentAccepted && state.freeTierConfirmedInSession) {
+            orchestrator.startGeminiOperation(
+                documentId = doc.id,
+                operation = operation,
+                model = selectedModel,
+                dataSharingConsentGiven = true
+            )
+            return
+        }
+
+        // Otherwise prompt for the missing Free Tier / consent confirmation
         _pendingGeminiConsent.value = PendingGeminiConsent(
             documentId = doc.id,
             operation = operation,
@@ -768,7 +796,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!freeTierConfirmed || !dataConsentAccepted) return
 
         geminiStore.confirmFreeTierForSession()
-        _geminiSettings.update { it.copy(freeTierConfirmedInSession = true) }
+        geminiStore.setDataConsentAccepted(true)
+        _geminiSettings.update {
+            it.copy(
+                freeTierConfirmedInSession = true,
+                dataConsentAccepted = true
+            )
+        }
         _pendingGeminiConsent.value = null
 
         orchestrator.startGeminiOperation(

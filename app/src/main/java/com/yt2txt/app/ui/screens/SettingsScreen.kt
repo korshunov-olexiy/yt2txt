@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -86,7 +87,9 @@ fun SettingsScreen(
     onVerifyAndRefresh: (useEnteredKey: Boolean) -> Unit,
     onDeleteKey: () -> Unit,
     onModelSearchChange: (String) -> Unit,
-    onSelectModel: (String) -> Unit
+    onSelectModel: (String) -> Unit,
+    onDataConsentChange: (Boolean) -> Unit,
+    onFreeTierConfirmedChange: (Boolean) -> Unit
 ) {
     var showKeyPlain by rememberSaveable { mutableStateOf(false) }
     var replacingKey by rememberSaveable { mutableStateOf(false) }
@@ -305,6 +308,46 @@ fun SettingsScreen(
                             style = TabularTimestampStyle,
                             color = if (state.catalogIsStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "Увага (Free Tier): у безкоштовному режимі Google може використовувати надісланий текст для покращення продуктів, і його можуть переглядати люди. Аудіо, відео, назви файлів, URL та решта історії залишаються на пристрої.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onDataConsentChange(!state.dataConsentAccepted) }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Checkbox(
+                                checked = state.dataConsentAccepted,
+                                onCheckedChange = onDataConsentChange
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Я погоджуюся передавати тексти документів до Google Gemini API (діє для всіх текстів).",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onFreeTierConfirmedChange(!state.freeTierConfirmedInSession) }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Checkbox(
+                                checked = state.freeTierConfirmedInSession,
+                                onCheckedChange = onFreeTierConfirmedChange
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Я перевірив(ла) у Google AI Studio → Projects, що проєкт цього ключа працює на Free Tier (для поточного сеансу).",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }

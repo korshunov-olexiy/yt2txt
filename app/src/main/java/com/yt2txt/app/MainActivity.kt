@@ -48,13 +48,16 @@ import com.yt2txt.app.ui.DetailDestination
 import com.yt2txt.app.ui.ExportPayload
 import com.yt2txt.app.ui.MainViewModel
 import com.yt2txt.app.ui.UiEvent
+import com.yt2txt.app.ui.screens.DocumentControlsLeftPane
 import com.yt2txt.app.ui.screens.DocumentDetailScreen
+import com.yt2txt.app.ui.screens.DocumentViewState
 import com.yt2txt.app.ui.screens.GeminiConsentDialog
 import com.yt2txt.app.ui.screens.HomeListPane
 import com.yt2txt.app.ui.screens.PrepareFileScreen
 import com.yt2txt.app.ui.screens.PrepareUrlScreen
 import com.yt2txt.app.ui.screens.PrepareVoiceScreen
 import com.yt2txt.app.ui.screens.SettingsScreen
+import com.yt2txt.app.ui.screens.rememberDocumentViewState
 import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.Yt2TxtTheme
 import kotlinx.coroutines.flow.map
@@ -217,6 +220,15 @@ private fun Yt2TxtAppRoot(
         FoldableLayoutMode.FOLD_DUAL_PANE -> true
     }
 
+    val documentViewState = rememberDocumentViewState(selectedDocId)
+    // On unfolded Pixel Fold, when viewing a ready transcript, left pane shows document controls
+    // so right pane is 100% clean scrollable text + audio player; user can switch back to Записи anytime.
+    var showLeftControlsForDoc by rememberSaveable(selectedDocId) { mutableStateOf(true) }
+    val showingDocumentReaderSplit = useDualPane &&
+        destination == DetailDestination.DOCUMENT &&
+        selectedDoc != null &&
+        selectedCues.isNotEmpty()
+
     val openFilePicker = {
         openDocLauncher.launch(arrayOf("audio/*", "video/*"))
     }
@@ -250,26 +262,53 @@ private fun Yt2TxtAppRoot(
         ) {
             if (useDualPane) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    HomeListPane(
-                        documents = documents,
-                        selectedDocumentId = selectedDocId,
-                        searchQuery = searchQuery,
-                        activeJob = activeJob,
-                        layoutMode = layoutMode,
-                        isDualPaneActive = true,
-                        onSearchChange = viewModel::setSearchQuery,
-                        onCycleLayoutMode = cycleLayoutMode,
-                        onOpenSettings = { viewModel.openGeminiSettings(null) },
-                        onSelectDocument = viewModel::openDocument,
-                        onDeleteDocument = viewModel::deleteDocument,
-                        onDeleteDocuments = viewModel::deleteDocuments,
-                        onRecordVoice = viewModel::openPrepareVoice,
-                        onOpenFile = openFilePicker,
-                        onPasteUrl = { viewModel.openPrepareUrl() },
-                        modifier = Modifier
-                            .weight(0.38f)
-                            .fillMaxHeight()
-                    )
+                    if (showingDocumentReaderSplit && showLeftControlsForDoc) {
+                        DocumentControlsLeftPane(
+                            doc = selectedDoc!!,
+                            cues = selectedCues,
+                            translationMap = translationMap,
+                            proofreadMap = proofreadMap,
+                            activeJob = activeJob,
+                            viewState = documentViewState,
+                            onShowRecordingsList = { showLeftControlsForDoc = false },
+                            onOpenSettings = { viewModel.openGeminiSettings(selectedDoc!!.id) },
+                            onCancelJob = viewModel::cancelActiveJob,
+                            onDismissError = { viewModel.clearDocumentError(selectedDoc!!.id) },
+                            onRename = { newName -> viewModel.renameDocument(selectedDoc!!.id, newName) },
+                            onDeleteLocalMediaOnly = { viewModel.deleteLocalMediaOnly(selectedDoc!!.id) },
+                            onDeleteDocument = { viewModel.deleteDocument(selectedDoc!!.id) },
+                            onExport = { fmt -> viewModel.exportDocument(selectedDoc!!, selectedCues, translationMap, fmt) },
+                            onShare = viewModel::shareText,
+                            onRequestGemini = { op -> viewModel.requestGeminiAction(selectedDoc!!, op) },
+                            modifier = Modifier
+                                .weight(0.38f)
+                                .fillMaxHeight()
+                        )
+                    } else {
+                        HomeListPane(
+                            documents = documents,
+                            selectedDocumentId = selectedDocId,
+                            searchQuery = searchQuery,
+                            activeJob = activeJob,
+                            layoutMode = layoutMode,
+                            isDualPaneActive = true,
+                            onSearchChange = viewModel::setSearchQuery,
+                            onCycleLayoutMode = cycleLayoutMode,
+                            onOpenSettings = { viewModel.openGeminiSettings(null) },
+                            onSelectDocument = { id ->
+                                showLeftControlsForDoc = true
+                                viewModel.openDocument(id)
+                            },
+                            onDeleteDocument = viewModel::deleteDocument,
+                            onDeleteDocuments = viewModel::deleteDocuments,
+                            onRecordVoice = viewModel::openPrepareVoice,
+                            onOpenFile = openFilePicker,
+                            onPasteUrl = { viewModel.openPrepareUrl() },
+                            modifier = Modifier
+                                .weight(0.38f)
+                                .fillMaxHeight()
+                        )
+                    }
                     VerticalDivider()
                     Box(
                         modifier = Modifier
@@ -279,6 +318,8 @@ private fun Yt2TxtAppRoot(
                         DetailPaneRouter(
                             destination = destination,
                             showBackButton = false,
+                            readerOnlyMode = showingDocumentReaderSplit,
+                            documentViewState = documentViewState,
                             viewModel = viewModel,
                             selectedDoc = selectedDoc,
                             selectedCues = selectedCues,
@@ -331,6 +372,8 @@ private fun Yt2TxtAppRoot(
                     DetailPaneRouter(
                         destination = destination,
                         showBackButton = true,
+                        readerOnlyMode = false,
+                        documentViewState = documentViewState,
                         viewModel = viewModel,
                         selectedDoc = selectedDoc,
                         selectedCues = selectedCues,
@@ -366,6 +409,7 @@ private fun Yt2TxtAppRoot(
         GeminiConsentDialog(
             pending = consent,
             alreadyConfirmedFreeTierInSession = geminiSettings.freeTierConfirmedInSession,
+            alreadyAcceptedDataConsent = geminiSettings.dataConsentAccepted,
             onDismiss = viewModel::dismissGeminiConsent,
             onConfirm = viewModel::confirmAndStartGemini
         )
@@ -376,6 +420,8 @@ private fun Yt2TxtAppRoot(
 private fun DetailPaneRouter(
     destination: DetailDestination,
     showBackButton: Boolean,
+    readerOnlyMode: Boolean,
+    documentViewState: DocumentViewState,
     viewModel: MainViewModel,
     selectedDoc: com.yt2txt.app.data.db.TranscriptDocumentEntity?,
     selectedCues: List<com.yt2txt.app.asr.TranscriptCue>,
@@ -459,6 +505,8 @@ private fun DetailPaneRouter(
                     activeJob = activeJob,
                     hasPlayableMedia = viewModel.isPlayableMediaAvailable(doc),
                     showBackButton = showBackButton,
+                    readerOnlyMode = readerOnlyMode,
+                    viewState = documentViewState,
                     onBack = viewModel::openHome,
                     onCancelJob = viewModel::cancelActiveJob,
                     onRetry = { manualLang -> viewModel.retryDocument(doc.id, manualLang) },
@@ -488,7 +536,9 @@ private fun DetailPaneRouter(
                 onVerifyAndRefresh = viewModel::verifyKeyAndRefreshModels,
                 onDeleteKey = viewModel::deleteGeminiKey,
                 onModelSearchChange = viewModel::updateGeminiModelSearch,
-                onSelectModel = viewModel::selectGeminiModel
+                onSelectModel = viewModel::selectGeminiModel,
+                onDataConsentChange = viewModel::setDataConsentAccepted,
+                onFreeTierConfirmedChange = viewModel::setFreeTierConfirmedInSession
             )
         }
     }

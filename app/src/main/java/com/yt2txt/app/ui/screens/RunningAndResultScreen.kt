@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,6 +53,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,6 +61,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
@@ -70,6 +73,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -110,13 +114,53 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-private enum class ResultTab {
+enum class ResultTab {
     ORIGINAL,
     TRANSLATION,
     SUMMARY
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/**
+ * Shared UI state connecting Left Controls Pane and Right Reader+Player Pane on unfolded Pixel Fold
+ * (and also used within the compact single-pane Result screen).
+ */
+@Stable
+class DocumentViewState {
+    var selectedTab by mutableStateOf(ResultTab.ORIGINAL)
+    var useProofread by mutableStateOf(false)
+    var searchQuery by mutableStateOf("")
+    var currentMatchCursor by mutableIntStateOf(0)
+    var scrollToMatchTrigger by mutableIntStateOf(0)
+
+    fun resetForNewDocument() {
+        selectedTab = ResultTab.ORIGINAL
+        useProofread = false
+        searchQuery = ""
+        currentMatchCursor = 0
+        scrollToMatchTrigger = 0
+    }
+}
+
+@Composable
+fun rememberDocumentViewState(documentId: String?): DocumentViewState {
+    val state = remember { DocumentViewState() }
+    LaunchedEffect(documentId) {
+        state.resetForNewDocument()
+    }
+    return state
+}
+
+/**
+ * Compact single-pane OR clean right-side reader+player view for a document.
+ *
+ * When [readerOnlyMode] is true (unfolded Pixel Fold right pane):
+ * - Displays ONLY the scrollable timed transcript + slim docked bottom audio player (zero button clutter!).
+ * When [readerOnlyMode] is false (folded / compact single-pane):
+ * - Uses a compact TopAppBar with Search, Gemini, and Overflow (Copy/Share/Export/Manage) icons,
+ *   optional slim single-row tab switcher (only if translation/summary exists),
+ *   full-height scrollable transcript, and slim docked bottom audio player.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DocumentDetailScreen(
     doc: TranscriptDocumentEntity,
@@ -126,6 +170,8 @@ fun DocumentDetailScreen(
     activeJob: ActiveJobUiState,
     hasPlayableMedia: Boolean,
     showBackButton: Boolean,
+    readerOnlyMode: Boolean,
+    viewState: DocumentViewState,
     onBack: () -> Unit,
     onCancelJob: () -> Unit,
     onRetry: (manualLang: String?) -> Unit,
@@ -141,7 +187,6 @@ fun DocumentDetailScreen(
     val isRunningThisDoc = activeJob.isRunning && activeJob.documentId == doc.id
     val docStatus = runCatching { DocumentStatus.valueOf(doc.status) }.getOrDefault(DocumentStatus.FAILED)
 
-    // Show Execution screen if no transcript exists yet (running, failed, cancelled, or manual language needed)
     if (cues.isEmpty()) {
         ExecutionScreen(
             doc = doc,
@@ -161,20 +206,14 @@ fun DocumentDetailScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var selectedTab by rememberSaveable(doc.id) { mutableStateOf(ResultTab.ORIGINAL) }
-    var useProofread by rememberSaveable(doc.id) { mutableStateOf(false) }
     var showSearch by rememberSaveable(doc.id) { mutableStateOf(false) }
-    var searchQuery by rememberSaveable(doc.id) { mutableStateOf("") }
-    var currentMatchCursor by rememberSaveable(doc.id) { mutableIntStateOf(0) }
-
-    var showExportMenu by remember { mutableStateOf(false) }
     var showGeminiMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(doc.title) { mutableStateOf(doc.title) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    // Media3 ExoPlayer synchronized with transcript cues
     val mediaUriString = remember(doc.localMediaPath, doc.sourceUri, hasPlayableMedia) {
         if (!hasPlayableMedia) null
         else if (!doc.localMediaPath.isNullOrBlank() && File(doc.localMediaPath).isFile) {
@@ -248,398 +287,184 @@ fun DocumentDetailScreen(
         }
     }
 
-    // Smoothly follow active cue whenever audio plays, transitions timestamps, or user seeks slider
-    LaunchedEffect(activeCueIndex, autoScrollEnabled, isPlaying, selectedTab, manualSeekCounter) {
-        val shouldFollow = isPlaying || manualSeekCounter > 0
-        if (autoScrollEnabled && shouldFollow && activeCueIndex >= 0 && selectedTab != ResultTab.SUMMARY) {
-            val viewportHeight = listState.layoutInfo.viewportSize.height
-            val topOffset = if (activeCueIndex > 0 && viewportHeight > 0) -(viewportHeight / 4) else 0
-            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = topOffset)
-        }
-    }
-
-    val displayCues = remember(cues, translationMap, proofreadMap, selectedTab, useProofread) {
+    val displayCues = remember(cues, translationMap, proofreadMap, viewState.selectedTab, viewState.useProofread) {
         cues.map { cue ->
-            val text = when (selectedTab) {
+            val text = when (viewState.selectedTab) {
                 ResultTab.TRANSLATION -> translationMap[cue.segmentId] ?: cue.text
-                ResultTab.ORIGINAL -> if (useProofread) (proofreadMap[cue.segmentId] ?: cue.text) else cue.text
+                ResultTab.ORIGINAL -> if (viewState.useProofread) (proofreadMap[cue.segmentId] ?: cue.text) else cue.text
                 ResultTab.SUMMARY -> cue.text
             }
             cue.copy(text = text)
         }
     }
 
-    val matchingIndices = remember(displayCues, searchQuery) {
-        if (searchQuery.isBlank()) emptyList()
+    val matchingIndices = remember(displayCues, viewState.searchQuery) {
+        if (viewState.searchQuery.isBlank()) emptyList()
         else {
-            val q = searchQuery.trim().lowercase()
+            val q = viewState.searchQuery.trim().lowercase()
             displayCues.mapIndexedNotNull { idx, cue ->
                 if (cue.text.lowercase().contains(q)) idx else null
             }
         }
     }
 
+    // Scroll to search match when triggered from either compact bar or left controls pane
+    LaunchedEffect(viewState.scrollToMatchTrigger) {
+        if (viewState.scrollToMatchTrigger > 0 && matchingIndices.isNotEmpty()) {
+            val targetIdx = matchingIndices[viewState.currentMatchCursor % matchingIndices.size]
+            autoScrollEnabled = false
+            listState.animateScrollToItem(index = targetIdx)
+        }
+    }
+
+    // Smoothly follow active cue whenever audio plays, transitions timestamps, or user seeks slider
+    LaunchedEffect(activeCueIndex, autoScrollEnabled, isPlaying, viewState.selectedTab, manualSeekCounter) {
+        val shouldFollow = isPlaying || manualSeekCounter > 0
+        if (autoScrollEnabled && shouldFollow && activeCueIndex >= 0 && viewState.selectedTab != ResultTab.SUMMARY) {
+            val viewportHeight = listState.layoutInfo.viewportSize.height
+            val topOffset = if (activeCueIndex > 0 && viewportHeight > 0) -(viewportHeight / 4) else 0
+            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = topOffset)
+        }
+    }
+
     val hasTranslation = translationMap.isNotEmpty()
     val hasProofread = proofreadMap.isNotEmpty()
     val hasSummary = !doc.summaryText.isNullOrBlank()
+    val showTabStrip = !readerOnlyMode && (hasTranslation || hasSummary || hasProofread)
 
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = doc.title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() }
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+            if (!readerOnlyMode) {
+                TopAppBar(
+                    title = {
+                        Column {
                             Text(
-                                text = languageDisplayLabel(doc.detectedLanguage ?: doc.requestedLanguage),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                text = doc.title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { heading() }
                             )
-                            if (doc.durationMs > 0L) {
-                                Text(
-                                    text = TranscriptSegmenter.formatDisplayTime(doc.durationMs),
-                                    style = TabularTimestampStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Text(
+                                text = buildString {
+                                    append(languageDisplayLabel(doc.detectedLanguage ?: doc.requestedLanguage))
+                                    if (doc.durationMs > 0L) {
+                                        append(" • ")
+                                        append(TranscriptSegmenter.formatDisplayTime(doc.durationMs))
+                                    }
+                                },
+                                style = TabularTimestampStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        if (showBackButton) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "До списку записів")
                             }
                         }
-                    }
-                },
-                navigationIcon = {
-                    if (showBackButton) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "До списку записів")
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = {
-                        showSearch = !showSearch
-                        if (!showSearch) searchQuery = ""
-                    }) {
-                        Icon(
-                            if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = "Пошук по тексту"
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Ще дії")
-                        }
-                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Перейменувати") },
-                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    renameDraft = doc.title
-                                    showRenameDialog = true
-                                }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) viewState.searchQuery = ""
+                        }) {
+                            Icon(
+                                if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Пошук по тексту"
                             )
-                            if (!doc.localMediaPath.isNullOrBlank()) {
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showGeminiMenu = true },
+                                enabled = !isRunningThisDoc
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = "Дії Gemini")
+                            }
+                            GeminiActionsDropdown(
+                                expanded = showGeminiMenu,
+                                doc = doc,
+                                onDismiss = { showGeminiMenu = false },
+                                onRequestGemini = onRequestGemini
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Меню дій")
+                            }
+                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("Видалити лише локальне аудіо") },
+                                    text = { Text("Копіювати текст") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val text = when (viewState.selectedTab) {
+                                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
+                                            else -> TranscriptSegmenter.exportTxt(displayCues)
+                                        }
+                                        clipboard.setText(AnnotatedString(text))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Поділитися") },
+                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val text = when (viewState.selectedTab) {
+                                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
+                                            else -> TranscriptSegmenter.exportTxt(displayCues)
+                                        }
+                                        onShare(doc.title, text)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Експортувати файл…") },
+                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showExportDialog = true
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Перейменувати") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        renameDraft = doc.title
+                                        showRenameDialog = true
+                                    }
+                                )
+                                if (!doc.localMediaPath.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Видалити лише локальне аудіо") },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onDeleteLocalMediaOnly()
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Видалити запис повністю") },
                                     leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
                                     onClick = {
                                         showMoreMenu = false
-                                        onDeleteLocalMediaOnly()
+                                        showDeleteConfirm = true
                                     }
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("Видалити запис повністю") },
-                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showDeleteConfirm = true
-                                }
-                            )
                         }
                     }
-                }
-            )
+                )
+            }
         },
-        floatingActionButton = {
-            if (!autoScrollEnabled && activeCueIndex >= 0 && selectedTab != ResultTab.SUMMARY && exoPlayer != null) {
-                SmallFloatingActionButton(
-                    onClick = {
-                        autoScrollEnabled = true
-                        scope.launch {
-                            val viewportHeight = listState.layoutInfo.viewportSize.height
-                            val topOffset = if (activeCueIndex > 0 && viewportHeight > 0) -(viewportHeight / 4) else 0
-                            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = topOffset)
-                        }
-                    }
-                ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = "Повернутися до активної фрази")
-                }
-            }
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            // Active Gemini background progress bar (e.g. "Переклад 5 із 31")
-            if (isRunningThisDoc) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = activeJob.stageLabel.ifBlank { "Обробка Gemini…" },
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            TextButton(onClick = onCancelJob) { Text("Скасувати") }
-                        }
-                        if (activeJob.progress != null) {
-                            LinearProgressIndicator(
-                                progress = { activeJob.progress },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            }
-
-            // Partial translation / error banner (original always remains available!)
-            if (!isRunningThisDoc && !doc.errorMessage.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = doc.errorMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = onDismissError,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Закрити повідомлення про помилку"
-                                )
-                            }
-                        }
-                        if (doc.translationStatus == "PARTIAL") {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Частковий переклад: ${translationMap.size} із ${cues.size} сегментів збережено. Повторний запуск продовжить без повторної обробки готових блоків.",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
-            }
-
-            // In-document search bar
-            if (showSearch) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = {
-                            searchQuery = it
-                            currentMatchCursor = 0
-                        },
-                        placeholder = { Text("Знайти у тексті…") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (matchingIndices.isNotEmpty()) {
-                        Text(
-                            text = "${(currentMatchCursor % matchingIndices.size) + 1}/${matchingIndices.size}",
-                            style = TabularTimestampStyle
-                        )
-                        IconButton(onClick = {
-                            currentMatchCursor = (currentMatchCursor - 1 + matchingIndices.size) % matchingIndices.size
-                            scope.launch { listState.animateScrollToItem(matchingIndices[currentMatchCursor]) }
-                        }) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Попередній збіг")
-                        }
-                        IconButton(onClick = {
-                            currentMatchCursor = (currentMatchCursor + 1) % matchingIndices.size
-                            scope.launch { listState.animateScrollToItem(matchingIndices[currentMatchCursor]) }
-                        }) {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Наступний збіг")
-                        }
-                    }
-                }
-            }
-
-            // Mode switcher: Оригінал / Переклад (+ Конспект if created)
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = selectedTab == ResultTab.ORIGINAL,
-                    onClick = { selectedTab = ResultTab.ORIGINAL },
-                    label = { Text("Оригінал", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.heightIn(min = 44.dp)
-                )
-                FilterChip(
-                    selected = selectedTab == ResultTab.TRANSLATION,
-                    onClick = { selectedTab = ResultTab.TRANSLATION },
-                    enabled = hasTranslation,
-                    label = {
-                        val suffix = if (doc.translationStatus == "PARTIAL") " (${translationMap.size}/${cues.size})" else ""
-                        Text("Переклад$suffix", maxLines = 1, softWrap = false)
-                    },
-                    modifier = Modifier.heightIn(min = 44.dp)
-                )
-                if (hasSummary) {
-                    FilterChip(
-                        selected = selectedTab == ResultTab.SUMMARY,
-                        onClick = { selectedTab = ResultTab.SUMMARY },
-                        label = { Text("Конспект", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.heightIn(min = 44.dp)
-                    )
-                }
-                if (hasProofread && selectedTab == ResultTab.ORIGINAL) {
-                    FilterChip(
-                        selected = useProofread,
-                        onClick = { useProofread = !useProofread },
-                        label = { Text("Виправлений", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.heightIn(min = 44.dp)
-                    )
-                }
-            }
-
-            // Action toolbar: Копіювати, Поділитися, Експорт, Gemini
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                AssistChip(
-                    onClick = {
-                        val text = when (selectedTab) {
-                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
-                            else -> TranscriptSegmenter.exportTxt(displayCues)
-                        }
-                        clipboard.setText(AnnotatedString(text))
-                    },
-                    label = { Text("Копіювати", maxLines = 1, softWrap = false) },
-                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                )
-                AssistChip(
-                    onClick = {
-                        val text = when (selectedTab) {
-                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
-                            else -> TranscriptSegmenter.exportTxt(displayCues)
-                        }
-                        onShare(doc.title, text)
-                    },
-                    label = { Text("Поділитися", maxLines = 1, softWrap = false) },
-                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                )
-                Box {
-                    AssistChip(
-                        onClick = { showExportMenu = true },
-                        label = { Text("Експорт", maxLines = 1, softWrap = false) },
-                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                    )
-                    DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
-                        DropdownMenuItem(text = { Text("Оригінал TXT") }, onClick = { showExportMenu = false; onExport("txt") })
-                        DropdownMenuItem(text = { Text("Оригінал SRT") }, onClick = { showExportMenu = false; onExport("srt") })
-                        DropdownMenuItem(text = { Text("Оригінал JSON (yt2txt)") }, onClick = { showExportMenu = false; onExport("json") })
-                        if (hasTranslation) {
-                            DropdownMenuItem(text = { Text("Переклад .uk.txt") }, onClick = { showExportMenu = false; onExport("uk.txt") })
-                            DropdownMenuItem(text = { Text("Переклад .uk.srt") }, onClick = { showExportMenu = false; onExport("uk.srt") })
-                        }
-                        if (hasSummary) {
-                            DropdownMenuItem(text = { Text("Конспект TXT") }, onClick = { showExportMenu = false; onExport("summary.txt") })
-                        }
-                    }
-                }
-                Box {
-                    AssistChip(
-                        onClick = { showGeminiMenu = true },
-                        enabled = !isRunningThisDoc,
-                        label = { Text("Gemini", maxLines = 1, softWrap = false) },
-                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                    )
-                    DropdownMenu(expanded = showGeminiMenu, onDismissRequest = { showGeminiMenu = false }) {
-                        val isUk = doc.detectedLanguage.equals("uk", ignoreCase = true)
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (isUk) "Перекласти українською (уже українська)"
-                                    else if (doc.translationStatus == "PARTIAL") "Продовжити переклад українською"
-                                    else "Перекласти українською"
-                                )
-                            },
-                            enabled = !isUk,
-                            onClick = {
-                                showGeminiMenu = false
-                                onRequestGemini(GeminiOperation.TRANSLATE_UK)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Пунктуація та виправлення") },
-                            onClick = {
-                                showGeminiMenu = false
-                                onRequestGemini(GeminiOperation.PROOFREAD)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Зробити конспект") },
-                            onClick = {
-                                showGeminiMenu = false
-                                onRequestGemini(GeminiOperation.SUMMARY)
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Compact audio player OR source-unavailable notice
+        bottomBar = {
+            // Slim docked audio player at the bottom — keeps maximum vertical space for scrolling text!
             if (exoPlayer != null) {
-                CompactPlayerBar(
+                DockedMiniPlayerBar(
                     isPlaying = isPlaying,
                     positionMs = playbackPositionMs,
                     durationMs = playbackDurationMs.coerceAtLeast(doc.durationMs).coerceAtLeast(1L),
@@ -671,34 +496,114 @@ fun DocumentDetailScreen(
                         }
                         playbackSpeed = next
                         exoPlayer.setPlaybackSpeed(next)
-                    },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    }
                 )
             } else {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = doc.localMediaNote
-                            ?: "Вихідний аудіофайл недоступний або видалений, але текст розшифровки повністю збережено.",
-                        style = MaterialTheme.typography.bodyMedium,
+                            ?: "Вихідний аудіофайл недоступний, текст збережено.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        },
+        floatingActionButton = {
+            if (!autoScrollEnabled && activeCueIndex >= 0 && viewState.selectedTab != ResultTab.SUMMARY && exoPlayer != null) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        autoScrollEnabled = true
+                        scope.launch {
+                            val viewportHeight = listState.layoutInfo.viewportSize.height
+                            val topOffset = if (activeCueIndex > 0 && viewportHeight > 0) -(viewportHeight / 4) else 0
+                            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = topOffset)
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.MyLocation, contentDescription = "Повернутися до активної фрази")
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (!readerOnlyMode) {
+                if (isRunningThisDoc) {
+                    CompactJobProgressBanner(
+                        stageLabel = activeJob.stageLabel,
+                        progress = activeJob.progress,
+                        onCancel = onCancelJob,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
+                if (!isRunningThisDoc && !doc.errorMessage.isNullOrBlank()) {
+                    DismissibleErrorBanner(
+                        message = doc.errorMessage,
+                        partialHint = if (doc.translationStatus == "PARTIAL") {
+                            "Частковий переклад: ${translationMap.size} із ${cues.size} сегментів збережено."
+                        } else null,
+                        onDismiss = onDismissError,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
+                if (showSearch) {
+                    InlineSearchBar(
+                        query = viewState.searchQuery,
+                        matchCount = matchingIndices.size,
+                        currentCursor = viewState.currentMatchCursor,
+                        onQueryChange = {
+                            viewState.searchQuery = it
+                            viewState.currentMatchCursor = 0
+                        },
+                        onPrev = {
+                            if (matchingIndices.isNotEmpty()) {
+                                viewState.currentMatchCursor =
+                                    (viewState.currentMatchCursor - 1 + matchingIndices.size) % matchingIndices.size
+                                viewState.scrollToMatchTrigger++
+                            }
+                        },
+                        onNext = {
+                            if (matchingIndices.isNotEmpty()) {
+                                viewState.currentMatchCursor = (viewState.currentMatchCursor + 1) % matchingIndices.size
+                                viewState.scrollToMatchTrigger++
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
+                // Slim single-row segmented switcher ONLY when translation/summary/proofread exists
+                if (showTabStrip) {
+                    CompactModeSegmentedBar(
+                        selectedTab = viewState.selectedTab,
+                        hasTranslation = hasTranslation,
+                        hasSummary = hasSummary,
+                        hasProofread = hasProofread,
+                        useProofread = viewState.useProofread,
+                        onSelectTab = { viewState.selectedTab = it },
+                        onToggleProofread = { viewState.useProofread = !viewState.useProofread },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            // Main content area: Summary OR synced interactive transcript list
-            if (selectedTab == ResultTab.SUMMARY) {
+            // Main scrollable reading area — occupies maximum screen height!
+            if (viewState.selectedTab == ResultTab.SUMMARY) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
@@ -708,7 +613,7 @@ fun DocumentDetailScreen(
                     )
                     if (!doc.summaryModel.isNullOrBlank()) {
                         Text(
-                            text = "Створено моделлю: ${doc.summaryModel}",
+                            text = "Модель: ${doc.summaryModel}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -722,8 +627,8 @@ fun DocumentDetailScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(displayCues, key = { _, cue -> cue.segmentId }) { index, cue ->
                         val isActive = index == activeCueIndex && exoPlayer != null
@@ -731,8 +636,8 @@ fun DocumentDetailScreen(
                         TranscriptCueRow(
                             cue = cue,
                             isActive = isActive,
-                            searchQuery = if (isSearchHit) searchQuery else "",
-                            isUntranslatedFallback = selectedTab == ResultTab.TRANSLATION && !translationMap.containsKey(cue.segmentId),
+                            searchQuery = if (isSearchHit) viewState.searchQuery else "",
+                            isUntranslatedFallback = viewState.selectedTab == ResultTab.TRANSLATION && !translationMap.containsKey(cue.segmentId),
                             onClick = {
                                 exoPlayer?.let { player ->
                                     player.seekTo(cue.startMs)
@@ -746,6 +651,18 @@ fun DocumentDetailScreen(
                 }
             }
         }
+    }
+
+    if (showExportDialog) {
+        ExportFormatDialog(
+            hasTranslation = hasTranslation,
+            hasSummary = hasSummary,
+            onDismiss = { showExportDialog = false },
+            onExport = { fmt ->
+                showExportDialog = false
+                onExport(fmt)
+            }
+        )
     }
 
     if (showRenameDialog) {
@@ -787,6 +704,670 @@ fun DocumentDetailScreen(
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Скасувати") }
             }
         )
+    }
+}
+
+/**
+ * Dedicated Left-Side Document Controls Pane for unfolded Pixel Fold 2023:
+ * keeps all controls, search, Gemini, export, and metadata on the LEFT screen
+ * so the RIGHT screen is 100% clean scrollable timed text + audio player.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun DocumentControlsLeftPane(
+    doc: TranscriptDocumentEntity,
+    cues: List<TranscriptCue>,
+    translationMap: Map<Int, String>,
+    proofreadMap: Map<Int, String>,
+    activeJob: ActiveJobUiState,
+    viewState: DocumentViewState,
+    onShowRecordingsList: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onCancelJob: () -> Unit,
+    onDismissError: () -> Unit,
+    onRename: (String) -> Unit,
+    onDeleteLocalMediaOnly: () -> Unit,
+    onDeleteDocument: () -> Unit,
+    onExport: (format: String) -> Unit,
+    onShare: (title: String, text: String) -> Unit,
+    onRequestGemini: (GeminiOperation) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clipboard = LocalClipboardManager.current
+    val isRunningThisDoc = activeJob.isRunning && activeJob.documentId == doc.id
+    val hasTranslation = translationMap.isNotEmpty()
+    val hasProofread = proofreadMap.isNotEmpty()
+    val hasSummary = !doc.summaryText.isNullOrBlank()
+    val isUk = doc.detectedLanguage.equals("uk", ignoreCase = true)
+
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember(doc.title) { mutableStateOf(doc.title) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+
+    val displayCues = remember(cues, translationMap, proofreadMap, viewState.selectedTab, viewState.useProofread) {
+        cues.map { cue ->
+            val text = when (viewState.selectedTab) {
+                ResultTab.TRANSLATION -> translationMap[cue.segmentId] ?: cue.text
+                ResultTab.ORIGINAL -> if (viewState.useProofread) (proofreadMap[cue.segmentId] ?: cue.text) else cue.text
+                ResultTab.SUMMARY -> cue.text
+            }
+            cue.copy(text = text)
+        }
+    }
+
+    val matchingCount = remember(displayCues, viewState.searchQuery) {
+        if (viewState.searchQuery.isBlank()) 0
+        else {
+            val q = viewState.searchQuery.trim().lowercase()
+            displayCues.count { it.text.lowercase().contains(q) }
+        }
+    }
+
+    Scaffold(
+        modifier = modifier.imePadding(),
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onShowRecordingsList) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "До списку записів")
+                    }
+                },
+                title = {
+                    Text(
+                        text = "Керування",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                },
+                actions = {
+                    IconButton(onClick = {
+                        renameDraft = doc.title
+                        showRenameDialog = true
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Перейменувати")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Document metadata summary
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = doc.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append(languageDisplayLabel(doc.detectedLanguage ?: doc.requestedLanguage))
+                        if (doc.durationMs > 0L) {
+                            append(" • ")
+                            append(TranscriptSegmenter.formatDisplayTime(doc.durationMs))
+                        }
+                        append(" • ")
+                        append("${cues.size} фраз")
+                    },
+                    style = TabularTimestampStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (isRunningThisDoc) {
+                CompactJobProgressBanner(
+                    stageLabel = activeJob.stageLabel,
+                    progress = activeJob.progress,
+                    onCancel = onCancelJob
+                )
+            }
+
+            if (!isRunningThisDoc && !doc.errorMessage.isNullOrBlank()) {
+                DismissibleErrorBanner(
+                    message = doc.errorMessage,
+                    partialHint = if (doc.translationStatus == "PARTIAL") {
+                        "Частковий переклад: ${translationMap.size} із ${cues.size}."
+                    } else null,
+                    onDismiss = onDismissError
+                )
+            }
+
+            // View mode switcher
+            Text("Режим тексту", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = viewState.selectedTab == ResultTab.ORIGINAL,
+                    onClick = { viewState.selectedTab = ResultTab.ORIGINAL },
+                    label = { Text("Оригінал", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                )
+                FilterChip(
+                    selected = viewState.selectedTab == ResultTab.TRANSLATION,
+                    onClick = { viewState.selectedTab = ResultTab.TRANSLATION },
+                    enabled = hasTranslation,
+                    label = { Text("Переклад", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                )
+                if (hasSummary) {
+                    FilterChip(
+                        selected = viewState.selectedTab == ResultTab.SUMMARY,
+                        onClick = { viewState.selectedTab = ResultTab.SUMMARY },
+                        label = { Text("Конспект", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    )
+                }
+                if (hasProofread && viewState.selectedTab == ResultTab.ORIGINAL) {
+                    FilterChip(
+                        selected = viewState.useProofread,
+                        onClick = { viewState.useProofread = !viewState.useProofread },
+                        label = { Text("Виправлений", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    )
+                }
+            }
+
+            // Search inside transcript
+            InlineSearchBar(
+                query = viewState.searchQuery,
+                matchCount = matchingCount,
+                currentCursor = viewState.currentMatchCursor,
+                onQueryChange = {
+                    viewState.searchQuery = it
+                    viewState.currentMatchCursor = 0
+                },
+                onPrev = {
+                    if (matchingCount > 0) {
+                        viewState.currentMatchCursor = (viewState.currentMatchCursor - 1 + matchingCount) % matchingCount
+                        viewState.scrollToMatchTrigger++
+                    }
+                },
+                onNext = {
+                    if (matchingCount > 0) {
+                        viewState.currentMatchCursor = (viewState.currentMatchCursor + 1) % matchingCount
+                        viewState.scrollToMatchTrigger++
+                    }
+                }
+            )
+
+            HorizontalDivider()
+
+            // Gemini actions
+            Text("Gemini", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { onRequestGemini(GeminiOperation.TRANSLATE_UK) },
+                    enabled = !isRunningThisDoc && !isUk,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isUk) "Уже українською"
+                        else if (doc.translationStatus == "PARTIAL") "Продовжити переклад UK"
+                        else "Перекласти українською",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { onRequestGemini(GeminiOperation.PROOFREAD) },
+                        enabled = !isRunningThisDoc,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Text("Пунктуація", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onRequestGemini(GeminiOperation.SUMMARY) },
+                        enabled = !isRunningThisDoc,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Text("Конспект", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // Export & share actions
+            Text("Експорт і текст", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val text = when (viewState.selectedTab) {
+                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
+                            else -> TranscriptSegmenter.exportTxt(displayCues)
+                        }
+                        clipboard.setText(AnnotatedString(text))
+                    },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Копіювати", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val text = when (viewState.selectedTab) {
+                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
+                            else -> TranscriptSegmenter.exportTxt(displayCues)
+                        }
+                        onShare(doc.title, text)
+                    },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Поділитися", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = { showExportDialog = true },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Експорт…", maxLines = 1, softWrap = false)
+                }
+            }
+
+            HorizontalDivider()
+
+            // Storage & settings
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!doc.localMediaPath.isNullOrBlank()) {
+                    TextButton(onClick = onDeleteLocalMediaOnly) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Видалити лише локальне аудіо")
+                    }
+                }
+                TextButton(onClick = { showDeleteConfirm = true }) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Видалити запис", color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = onOpenSettings) {
+                    Text("Налаштування Gemini / yt-dlp")
+                }
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        ExportFormatDialog(
+            hasTranslation = hasTranslation,
+            hasSummary = hasSummary,
+            onDismiss = { showExportDialog = false },
+            onExport = { fmt ->
+                showExportDialog = false
+                onExport(fmt)
+            }
+        )
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Перейменувати запис") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Назва") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRename(renameDraft)
+                    showRenameDialog = false
+                }) { Text("Зберегти") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Скасувати") }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Видалити запис?") },
+            text = { Text("Розшифровку, переклад і приватну копію аудіо буде видалено. Оригінальний файл користувача поза застосунком не змінюється.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDeleteDocument()
+                }) { Text("Видалити") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Скасувати") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun GeminiActionsDropdown(
+    expanded: Boolean,
+    doc: TranscriptDocumentEntity,
+    onDismiss: () -> Unit,
+    onRequestGemini: (GeminiOperation) -> Unit
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        val isUk = doc.detectedLanguage.equals("uk", ignoreCase = true)
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (isUk) "Перекласти українською (уже українська)"
+                    else if (doc.translationStatus == "PARTIAL") "Продовжити переклад українською"
+                    else "Перекласти українською"
+                )
+            },
+            enabled = !isUk,
+            onClick = {
+                onDismiss()
+                onRequestGemini(GeminiOperation.TRANSLATE_UK)
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Пунктуація та виправлення") },
+            onClick = {
+                onDismiss()
+                onRequestGemini(GeminiOperation.PROOFREAD)
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Зробити конспект") },
+            onClick = {
+                onDismiss()
+                onRequestGemini(GeminiOperation.SUMMARY)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ExportFormatDialog(
+    hasTranslation: Boolean,
+    hasSummary: Boolean,
+    onDismiss: () -> Unit,
+    onExport: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Експорт у файл (UTF-8)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { onExport("txt") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Оригінал TXT (.txt)")
+                }
+                TextButton(onClick = { onExport("srt") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Оригінал субтитри (.srt)")
+                }
+                TextButton(onClick = { onExport("json") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Оригінал JSON (сумісний із yt2txt)")
+                }
+                if (hasTranslation) {
+                    HorizontalDivider()
+                    TextButton(onClick = { onExport("uk.txt") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Переклад українською (.uk.txt)")
+                    }
+                    TextButton(onClick = { onExport("uk.srt") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Переклад субтитри (.uk.srt)")
+                    }
+                }
+                if (hasSummary) {
+                    HorizontalDivider()
+                    TextButton(onClick = { onExport("summary.txt") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Конспект (.summary.txt)")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрити") }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompactModeSegmentedBar(
+    selectedTab: ResultTab,
+    hasTranslation: Boolean,
+    hasSummary: Boolean,
+    hasProofread: Boolean,
+    useProofread: Boolean,
+    onSelectTab: (ResultTab) -> Unit,
+    onToggleProofread: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tabs = buildList {
+        add(ResultTab.ORIGINAL to if (hasProofread && useProofread) "Випр." else "Оригінал")
+        if (hasTranslation) add(ResultTab.TRANSLATION to "Переклад")
+        if (hasSummary) add(ResultTab.SUMMARY to "Конспект")
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
+            tabs.forEachIndexed { idx, (tab, label) ->
+                SegmentedButton(
+                    selected = selectedTab == tab,
+                    onClick = { onSelectTab(tab) },
+                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
+                    label = { Text(label, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+        if (hasProofread && selectedTab == ResultTab.ORIGINAL) {
+            FilterChip(
+                selected = useProofread,
+                onClick = onToggleProofread,
+                label = { Text("Пункт.", maxLines = 1, softWrap = false) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactJobProgressBanner(
+    stageLabel: String,
+    progress: Float?,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stageLabel.ifBlank { "Обробка Gemini…" },
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text("Скасувати")
+                }
+            }
+            if (progress != null) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun DismissibleErrorBanner(
+    message: String,
+    partialHint: String?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Закрити повідомлення про помилку", modifier = Modifier.size(18.dp))
+                }
+            }
+            if (!partialHint.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(text = partialHint, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineSearchBar(
+    query: String,
+    matchCount: Int,
+    currentCursor: Int,
+    onQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Знайти у тексті…") },
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        if (matchCount > 0) {
+            Text(
+                text = "${(currentCursor % matchCount) + 1}/$matchCount",
+                style = TabularTimestampStyle
+            )
+            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Попередній збіг")
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Наступний збіг")
+            }
+        }
+    }
+}
+
+/**
+ * Slim single-row docked audio player bar at the bottom of the screen (~60dp height).
+ */
+@Composable
+private fun DockedMiniPlayerBar(
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    speed: Float,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onCycleSpeed: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 4.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Пауза" else "Відтворити"
+                    )
+                }
+                Text(
+                    text = TranscriptSegmenter.formatDisplayTime(positionMs),
+                    style = TabularTimestampStyle
+                )
+                Slider(
+                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                    onValueChange = { onSeek(it.toLong()) },
+                    valueRange = 0f..durationMs.toFloat(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                )
+                Text(
+                    text = TranscriptSegmenter.formatDisplayTime(durationMs),
+                    style = TabularTimestampStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = onCycleSpeed,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = if (speed == 1.0f) "1x" else "${speed}x",
+                        style = TabularTimestampStyle
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -944,55 +1525,6 @@ private fun ExecutionScreen(
 }
 
 @Composable
-private fun CompactPlayerBar(
-    isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
-    speed: Float,
-    onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onCycleSpeed: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) "Пауза" else "Відтворити"
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Slider(
-                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                    onValueChange = { onSeek(it.toLong()) },
-                    valueRange = 0f..durationMs.toFloat()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(TranscriptSegmenter.formatDisplayTime(positionMs), style = TabularTimestampStyle)
-                    Text(TranscriptSegmenter.formatDisplayTime(durationMs), style = TabularTimestampStyle)
-                }
-            }
-            TextButton(onClick = onCycleSpeed) {
-                Text("${speed}x", style = TabularTimestampStyle)
-            }
-        }
-    }
-}
-
-@Composable
 private fun TranscriptCueRow(
     cue: TranscriptCue,
     isActive: Boolean,
@@ -1022,7 +1554,7 @@ private fun TranscriptCueRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
             Text(
@@ -1031,7 +1563,7 @@ private fun TranscriptCueRow(
                 color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = highlightQuery(cue.text, searchQuery, MaterialTheme.colorScheme.secondaryContainer),
@@ -1081,11 +1613,12 @@ private fun highlightQuery(
 fun GeminiConsentDialog(
     pending: PendingGeminiConsent,
     alreadyConfirmedFreeTierInSession: Boolean,
+    alreadyAcceptedDataConsent: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (freeTierConfirmed: Boolean, dataConsentAccepted: Boolean) -> Unit
 ) {
     var freeTierChecked by remember(pending) { mutableStateOf(alreadyConfirmedFreeTierInSession) }
-    var dataConsentChecked by remember(pending) { mutableStateOf(false) }
+    var dataConsentChecked by remember(pending) { mutableStateOf(alreadyAcceptedDataConsent) }
 
     val actionTitle = when (pending.operation) {
         GeminiOperation.TRANSLATE_UK -> "Переклад українською"
@@ -1115,7 +1648,7 @@ fun GeminiConsentDialog(
                     color = MaterialTheme.colorScheme.error
                 )
                 Text(
-                    text = "Як перевірити тариф ключа: відкрийте Google AI Studio → Projects (https://aistudio.google.com/projects) та переконайтеся, що Billing Tier саме проєкту цього ключа — Free. Ручне підтвердження не гарантує нульову вартість, якщо у проєкті ввімкнено білінг.",
+                    text = "Як перевірити тариф ключа: відкрийте Google AI Studio → Projects (https://aistudio.google.com/projects) та переконайтеся, що Billing Tier саме проєкту цього ключа — Free. Обидві позначки також можна змінити в Налаштуваннях → Gemini.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1141,7 +1674,7 @@ fun GeminiConsentDialog(
                 ) {
                     Checkbox(checked = dataConsentChecked, onCheckedChange = { dataConsentChecked = it })
                     Text(
-                        text = "Я погоджуюся передати текст цього документа до Google Gemini API.",
+                        text = "Я погоджуюся передавати тексти документів до Google Gemini API (зберігається в Налаштуваннях для всіх текстів).",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

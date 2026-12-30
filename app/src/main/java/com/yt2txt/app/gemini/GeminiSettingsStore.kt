@@ -29,6 +29,7 @@ class GeminiSettingsStore(context: Context) {
         private const val KEY_LAYOUT_MODE = "ui_layout_mode"
         private const val KEY_THEME_MODE = "ui_theme_mode"
         private const val KEY_YTDLP_CHANNEL = "ytdlp_update_channel"
+        private const val KEY_DATA_CONSENT_ACCEPTED = "gemini_data_consent_accepted"
         private const val GCM_TAG_BITS = 128
     }
 
@@ -46,6 +47,12 @@ class GeminiSettingsStore(context: Context) {
 
     fun revokeSessionConfirmation() {
         freeTierConfirmedInSession = false
+    }
+
+    fun isDataConsentAccepted(): Boolean = prefs.getBoolean(KEY_DATA_CONSENT_ACCEPTED, false)
+
+    fun setDataConsentAccepted(accepted: Boolean) {
+        prefs.edit().putBoolean(KEY_DATA_CONSENT_ACCEPTED, accepted).apply()
     }
 
     fun hasApiKey(): Boolean = !prefs.getString(KEY_API_KEY_ENC, null).isNullOrBlank()
@@ -105,6 +112,7 @@ class GeminiSettingsStore(context: Context) {
             .remove(KEY_API_KEY_ENC)
             .remove(KEY_MODEL_CACHE)
             .remove(KEY_SELECTED_MODEL)
+            .remove(KEY_DATA_CONSENT_ACCEPTED)
             .apply()
     }
 
