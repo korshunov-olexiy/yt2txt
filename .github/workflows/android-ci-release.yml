@@ -48,29 +48,53 @@ jobs:
         run: |
           ./scripts/build-native.sh
 
-      - name: Run unit tests, lint, and assemble arm64-v8a debug APK
+      - name: Decode release keystore from GitHub Secrets
+        if: github.event_name != 'pull_request'
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
-        run: |
-          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
-
-      - name: Verify APK signature, ABI, 16KB ELF alignment, and bundled models
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ]; then
+            echo "[ERROR] Missing RELEASE_KEYSTORE_BASE64 secret for release signing." >&2
+            exit 1
+          fi
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/yt2txt-release.p12"
+          chmod 600 "${RUNNER_TEMP}/yt2txt-release.p12"
+          echo "RELEASE_KEYSTORE_FILE=${RUNNER_TEMP}/yt2txt-release.p12" >> "$GITHUB_ENV"
+
+      - name: Run unit tests, lint, and assemble arm64-v8a release APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --stacktrace
+
+      - name: Verify release APK signature, non-debuggable flag, ABI, 16KB ELF alignment, and bundled models
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
           mkdir -p dist
-          APK_OUT="dist/yt2txt-arm64-v8a-debug.apk"
+          APK_OUT="dist/yt2txt-arm64-v8a-release.apk"
           cp "$APK_SRC" "$APK_OUT"
 
           APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+          AAPT2="${ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
+
           "$APKSIGNER" verify --verbose "$APK_OUT"
 
-          # Verify APK contents, ABI, and uncompressed 16KB-aligned native library
+          if "$AAPT2" dump badging "$APK_OUT" | grep -q "application-debuggable"; then
+            echo "[ERROR] Release APK must not have application-debuggable set!" >&2
+            exit 1
+          fi
+          echo "[OK] Confirmed release APK is non-debuggable"
+
           TMP_UNZIP="$(mktemp -d)"
           unzip -q "$APK_OUT" -d "$TMP_UNZIP"
 
           test -f "$TMP_UNZIP/lib/arm64-v8a/libyt2txt_tinyasr.so"
-          # Ensure no Termux or private paths in DT_NEEDED
           READELF="${ANDROID_SDK_ROOT}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           echo "=== DT_NEEDED ==="
           "$READELF" -d "$TMP_UNZIP/lib/arm64-v8a/libyt2txt_tinyasr.so" | grep NEEDED
@@ -93,20 +117,25 @@ jobs:
               | sha256sum -c -
           )
 
-          (cd dist && sha256sum yt2txt-arm64-v8a-debug.apk > yt2txt-arm64-v8a-debug.apk.sha256)
-          cat dist/yt2txt-arm64-v8a-debug.apk.sha256
-          ls -lh dist/yt2txt-arm64-v8a-debug.apk
+          (cd dist && sha256sum yt2txt-arm64-v8a-release.apk > yt2txt-arm64-v8a-release.apk.sha256)
+          cat dist/yt2txt-arm64-v8a-release.apk.sha256
+          ls -lh dist/yt2txt-arm64-v8a-release.apk
           rm -rf "$TMP_UNZIP"
 
-      - name: Upload APK build artifact
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/yt2txt-release.p12"
+
+      - name: Upload Release APK build artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: yt2txt-arm64-v8a-debug-apk
+          name: yt2txt-arm64-v8a-release-apk
           path: |
-            dist/yt2txt-arm64-v8a-debug.apk
-            dist/yt2txt-arm64-v8a-debug.apk.sha256
+            dist/yt2txt-arm64-v8a-release.apk
+            dist/yt2txt-arm64-v8a-release.apk.sha256
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish Release APK to GitHub Releases
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -114,17 +143,17 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            TAG="v1.0.0-debug"
+            TAG="v1.0.0"
           fi
-          SHA256="$(awk '{print $1}' dist/yt2txt-arm64-v8a-debug.apk.sha256)"
-          SIZE="$(stat -c%s dist/yt2txt-arm64-v8a-debug.apk)"
-          NOTES="YT2TXT Android (arm64-v8a, **debug-підпис**)\n\n- Commit: \`${GITHUB_SHA}\`\n- Розмір APK: \`${SIZE}\` байт\n- SHA-256: \`${SHA256}\`\n- Вбудований TinyASR (\`c2e03f26442ab2e4b9e14c3919a85eede2f86d84\`), офлайн uk/en/ru + Silero VAD + TinyLID\n- Вбудований **yt-dlp** (\`youtubedl-android 0.18.1\`) з оновленням у Налаштуваннях (Stable / Nightly)\n- 16 KB ELF alignment для \`libyt2txt_tinyasr.so\` перевірено, \`apksigner verify\` пройдено"
+          SHA256="$(awk '{print $1}' dist/yt2txt-arm64-v8a-release.apk.sha256)"
+          SIZE="$(stat -c%s dist/yt2txt-arm64-v8a-release.apk)"
+          NOTES="YT2TXT Android (arm64-v8a, **Release-збірка**, підписана release-ключем)\n\n- Commit: \`${GITHUB_SHA}\`\n- Розмір APK: \`${SIZE}\` байт\n- SHA-256: \`${SHA256}\`\n- Вбудований TinyASR (\`c2e03f26442ab2e4b9e14c3919a85eede2f86d84\`), офлайн uk/en/ru + Silero VAD + TinyLID\n- Вбудований **yt-dlp** (\`youtubedl-android 0.18.1\`) з оновленням у Налаштуваннях (Stable / Nightly)\n- Масове видалення та видалення свайпом вліво/вправо у «Записах»\n- 16 KB ELF alignment для \`libyt2txt_tinyasr.so\` перевірено, \`apksigner verify\` пройдено, non-debuggable підтверджено"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/yt2txt-arm64-v8a-debug.apk dist/yt2txt-arm64-v8a-debug.apk.sha256 --clobber
+            gh release upload "$TAG" dist/yt2txt-arm64-v8a-release.apk dist/yt2txt-arm64-v8a-release.apk.sha256 --clobber
             gh release edit "$TAG" --notes "$(printf '%b' "$NOTES")"
           else
-            gh release create "$TAG" dist/yt2txt-arm64-v8a-debug.apk dist/yt2txt-arm64-v8a-debug.apk.sha256 \
-              --title "YT2TXT ${TAG} (arm64-v8a debug)" \
+            gh release create "$TAG" dist/yt2txt-arm64-v8a-release.apk dist/yt2txt-arm64-v8a-release.apk.sha256 \
+              --title "YT2TXT ${TAG} (arm64-v8a release)" \
               --notes "$(printf '%b' "$NOTES")"
           fi

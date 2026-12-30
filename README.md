@@ -24,19 +24,23 @@ YT2TXT перетворює запис голосу з мікрофона, ло�
 Кожен push у гілку `main` або тег `v*` запускає workflow `.github/workflows/android-ci-release.yml`, який:
 1. Завантажує та перевіряє SHA-256 трьох моделей TinyASR (`en-ru-uk.tzf`, `silero_vad.onnx`, `tinylid.bin`).
 2. Компілює `libtinyasr.a` для `aarch64-linux-android` і зв’язує JNI-бібліотеку `libyt2txt_tinyasr.so` із 16 КБ вирівнюванням.
-3. Виконує `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`.
-4. Верифікує APK через `apksigner verify --verbose`, перевіряє ELF/16KB та хеші моделей усередині APK і публікує `yt2txt-arm64-v8a-debug.apk` (debug-підпис) у **GitHub Releases**.
+3. Виконує `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease` із підписом через GitHub Secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`).
+4. Верифікує APK через `apksigner verify --verbose`, перевіряє відсутність `debuggable`, ELF/16KB та хеші моделей усередині APK і публікує `yt2txt-arm64-v8a-release.apk` у **GitHub Releases** (`v1.0.0`).
 
 ### Локально на стандартному ПК (Linux / macOS з Android SDK/NDK 27 та Rust)
 ```bash
 export ANDROID_SDK_ROOT=/path/to/android-sdk
 export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+export RELEASE_KEYSTORE_FILE=/path/to/yt2txt-release.p12
+export RELEASE_STORE_PASSWORD=...
+export RELEASE_KEY_ALIAS=yt2txt
+export RELEASE_KEY_PASSWORD=...
 
 ./scripts/fetch-models.sh
 ./scripts/build-native.sh
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 ```
-Готовий APK (debug-підпис): `app/build/outputs/apk/debug/app-debug.apk`.
+Готовий release APK: `app/build/outputs/apk/release/app-release.apk`.
 
 ## Налаштування Gemini та перевірка Free Tier
 
@@ -54,7 +58,7 @@ export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
 - Вбудована модель TinyASR `en-ru-uk.tzf` підтримує лише українську, англійську та російську мови (одна мова на запис).
 - Адаптер YouTube (`yt-dlp` / `youtubedl-android 0.18.1`) працює лише з відкритим дозволеним контентом; відео з DRM, авторизацією, віковими/регіональними обмеженнями можуть бути недоступні — у разі змін API YouTube оновіть `yt-dlp` у Налаштуваннях або відкрийте локальний файл.
 - У безкоштовному режимі Gemini API дані, надіслані до Google, можуть використовуватися для покращення продуктів і переглядатися людьми — не надсилайте конфіденційні записи.
-- APK у Releases має **debug-підпис** і призначений для тестування та особистого використання.
+- APK у Releases є **release-збіркою** (non-debuggable), підписаною особистим release-ключем (при першому переході з попередньої debug-збірки Android попросить спочатку видалити debug-версію через інший підпис; усі подальші release-оновлення встановлюватимуться поверх без видалення даних).
 
 ## Ліцензії
 
