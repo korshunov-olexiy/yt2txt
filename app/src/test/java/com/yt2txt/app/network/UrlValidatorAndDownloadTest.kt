@@ -124,6 +124,54 @@ class UrlValidatorAndDownloadTest {
     }
 
     @Test
+    fun downloadManager_routesTikTokAndHtmlWebPagesToYtDlpAdapter() = runTest {
+        val server = MockWebServer()
+        server.start()
+        val tmpDir = File.createTempFile("ytdlp_web_test", "").apply { delete(); mkdirs() }
+        try {
+            val fakeAudio = File(tmpDir, "clip.mp4").apply { writeBytes(ByteArray(256) { 0x33 }) }
+            val calledUrls = mutableListOf<String>()
+            val fakeAdapter = object : MediaExtractorAdapter {
+                override suspend fun ensureInitialized() {}
+                override suspend fun getVersion(): String = "2026.12.01"
+                override suspend fun update(channel: YtDlpUpdateChannel): YtDlpUpdateResult =
+                    YtDlpUpdateResult(false, "2026.12.01", "OK")
+
+                override suspend fun downloadAudio(
+                    url: String,
+                    targetDir: File,
+                    onProgress: (Float?) -> Unit
+                ): DownloadedMedia {
+                    calledUrls.add(url)
+                    return DownloadedMedia(fakeAudio, "Extracted Web Video", "video/mp4", 42L)
+                }
+            }
+
+            // 1. Known platform like TikTok short link goes straight to yt-dlp
+            assertTrue(UrlValidator.isKnownExtractorUrl("https://vt.tiktok.com/YSJYk1RW9L/"))
+            val manager = UrlDownloadManager(ytDlpAdapter = fakeAdapter, allowLoopbackForTests = true)
+            val tiktokRes = manager.downloadMedia("https://vt.tiktok.com/YSJYk1RW9L/", tmpDir)
+            assertEquals("Extracted Web Video", tiktokRes.title)
+            assertEquals("https://vt.tiktok.com/YSJYk1RW9L/", calledUrls.last())
+
+            // 2. Arbitrary web page returning text/html automatically falls back to yt-dlp
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/html; charset=utf-8")
+                    .setBody("<!doctype html><html><body><video src='x'></video></body></html>")
+            )
+            val pageUrl = server.url("/watch/123").toString()
+            val webRes = manager.downloadMedia(pageUrl, tmpDir)
+            assertEquals("Extracted Web Video", webRes.title)
+            assertEquals(pageUrl, calledUrls.last())
+        } finally {
+            tmpDir.deleteRecursively()
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun parseBatchUrls_parsesMultipleLinesDeduplicatesAndReportsInvalidLines() {
         val raw = """
             https://youtu.be/video1

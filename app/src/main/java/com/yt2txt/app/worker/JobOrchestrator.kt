@@ -141,7 +141,8 @@ class JobOrchestrator(
     ): String {
         val docId = existingDocumentId ?: UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val initialTitle = if (isYouTube) "YouTube" else url.substringAfterLast('/').ifBlank { "Медіа за посиланням" }
+        val cleanUrl = url.trimEnd('/')
+        val initialTitle = if (isYouTube) "YouTube" else cleanUrl.substringAfterLast('/').ifBlank { "Медіа за посиланням" }
         val initialDoc = TranscriptDocumentEntity(
             id = docId,
             title = initialTitle,
@@ -213,7 +214,7 @@ class JobOrchestrator(
             val title = if (item.isYouTube) {
                 "YouTube (${idx + 1}/$total)"
             } else {
-                item.normalizedUrl.substringAfterLast('/').ifBlank { "Медіа ${idx + 1}/$total" }
+                item.normalizedUrl.trimEnd('/').substringAfterLast('/').ifBlank { "Медіа ${idx + 1}/$total" }
             }
             TranscriptDocumentEntity(
                 id = docId,
@@ -304,6 +305,21 @@ class JobOrchestrator(
             }
         }
         return plannedDocs.map { it.id }
+    }
+
+    /**
+     * Retries a failed URL document with an edited/corrected URL in place (no duplicate record).
+     */
+    fun retryWithUpdatedUrl(documentId: String, newUrl: String, isYouTube: Boolean) {
+        appScope.launch(Dispatchers.IO) {
+            val doc = repository.getDocument(documentId) ?: return@launch
+            startTranscriptionFromUrl(
+                url = newUrl,
+                isYouTube = isYouTube,
+                requestedLanguage = doc.requestedLanguage,
+                existingDocumentId = doc.id
+            )
+        }
     }
 
     /**

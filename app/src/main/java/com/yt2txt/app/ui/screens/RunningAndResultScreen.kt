@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -104,6 +105,8 @@ import com.yt2txt.app.asr.TranscriptSegmenter
 import com.yt2txt.app.data.db.DocumentStatus
 import com.yt2txt.app.data.db.TranscriptDocumentEntity
 import com.yt2txt.app.gemini.GeminiOperation
+import com.yt2txt.app.network.UrlValidationResult
+import com.yt2txt.app.network.UrlValidator
 import com.yt2txt.app.ui.PendingGeminiConsent
 import com.yt2txt.app.ui.components.LanguageSelectorRow
 import com.yt2txt.app.ui.components.StatusBadge
@@ -175,14 +178,14 @@ fun DocumentDetailScreen(
     onBack: () -> Unit,
     onCancelJob: () -> Unit,
     onRetry: (manualLang: String?) -> Unit,
+    onRetryWithUrl: (newUrl: String) -> Unit,
     onDismissError: () -> Unit,
     onRename: (String) -> Unit,
     onDeleteLocalMediaOnly: () -> Unit,
     onDeleteDocument: () -> Unit,
     onExport: (format: String) -> Unit,
     onShare: (title: String, text: String) -> Unit,
-    onRequestGemini: (GeminiOperation) -> Unit,
-    onOpenLocalFileFallback: () -> Unit
+    onRequestGemini: (GeminiOperation) -> Unit
 ) {
     val isRunningThisDoc = activeJob.isRunning && activeJob.documentId == doc.id
     val docStatus = runCatching { DocumentStatus.valueOf(doc.status) }.getOrDefault(DocumentStatus.FAILED)
@@ -197,7 +200,7 @@ fun DocumentDetailScreen(
             onBack = onBack,
             onCancel = onCancelJob,
             onRetry = onRetry,
-            onOpenLocalFileFallback = onOpenLocalFileFallback
+            onRetryWithUrl = onRetryWithUrl
         )
         return
     }
@@ -1357,9 +1360,11 @@ private fun ExecutionScreen(
     onBack: () -> Unit,
     onCancel: () -> Unit,
     onRetry: (manualLang: String?) -> Unit,
-    onOpenLocalFileFallback: () -> Unit
+    onRetryWithUrl: (newUrl: String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     var manualLang by rememberSaveable(doc.id) { mutableStateOf("uk") }
+    var editedUrl by rememberSaveable(doc.id, doc.sourceUrl) { mutableStateOf(doc.sourceUrl.orEmpty()) }
 
     Scaffold(
         topBar = {
@@ -1379,9 +1384,10 @@ private fun ExecutionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             StatusBadge(doc.status)
 
@@ -1455,10 +1461,11 @@ private fun ExecutionScreen(
                 }
             } else {
                 Card(
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Етап не завершено", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = doc.errorMessage ?: "Обробку зупинено.",
@@ -1466,33 +1473,88 @@ private fun ExecutionScreen(
                         )
                     }
                 }
-                Button(
-                    onClick = { onRetry(null) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Повторити невдалий етап")
-                }
+
                 if (!doc.sourceUrl.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = onOpenLocalFileFallback,
+                    val candidateUrl = remember(editedUrl) {
+                        UrlValidator.extractFirstUrl(editedUrl) ?: editedUrl.trim()
+                    }
+                    val urlCheck = remember(candidateUrl) {
+                        UrlValidator.validateUrlSyntax(candidateUrl)
+                    }
+                    val isUrlValid = urlCheck is UrlValidationResult.Valid
+                    val isUrlChanged = candidateUrl != doc.sourceUrl.trim()
+
+                    OutlinedTextField(
+                        value = editedUrl,
+                        onValueChange = { editedUrl = it },
+                        label = { Text("Посилання на медіа") },
+                        isError = editedUrl.isNotBlank() && !isUrlValid,
+                        supportingText = if (editedUrl.isNotBlank() && urlCheck is UrlValidationResult.Invalid) {
+                            { Text(urlCheck.reason) }
+                        } else {
+                            { Text("Виправте адресу або вставте інше посилання і натисніть «Повторити».") }
+                        },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val clip = clipboard.getText()?.text.orEmpty().trim()
+                                        if (clip.isNotBlank()) {
+                                            editedUrl = UrlValidator.extractFirstUrl(clip) ?: clip
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Default.ContentPaste, contentDescription = "Вставити з буфера")
+                                }
+                                if (editedUrl.isNotEmpty()) {
+                                    IconButton(onClick = { editedUrl = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Очистити посилання")
+                                    }
+                                }
+                            }
+                        },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Button(
+                        onClick = {
+                            if (isUrlChanged) onRetryWithUrl(editedUrl) else onRetry(null)
+                        },
+                        enabled = isUrlValid,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                     ) {
-                        Text("Відкрити локальний файл замість посилання")
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isUrlChanged) "Спробувати з новим посиланням" else "Повторити спробу",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = { onRetry(null) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Повторити спробу", maxLines = 1, softWrap = false)
                     }
                 }
+
                 OutlinedButton(
                     onClick = onBack,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                 ) {
-                    Text("Повернутися до історії")
+                    Text("Повернутися до історії", maxLines = 1, softWrap = false)
                 }
             }
         }

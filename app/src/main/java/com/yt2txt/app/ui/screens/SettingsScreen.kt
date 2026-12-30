@@ -226,7 +226,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "YouTube (yt-dlp)",
+                                text = "Завантаження відео (yt-dlp)",
                                 style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.semantics { heading() }
                             )

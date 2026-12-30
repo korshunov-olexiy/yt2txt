@@ -23,6 +23,8 @@ data class DownloadedMedia(
 
 class MediaDownloadException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+private class WebPageFallbackException(message: String) : Exception(message)
+
 class UrlDownloadManager(
     baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -62,23 +64,19 @@ class UrlDownloadManager(
             is UrlValidationResult.Valid -> validation
         }
 
-        if (valid.isYouTube) {
-            val adapter = ytDlpAdapter
-                ?: throw MediaDownloadException("Адаптер yt-dlp недоступний. Спробуйте відкрити локальний файл.")
-            ensureDiskSpace(targetDir, 16L * 1024L * 1024L)
-            onStageDetail("Завантаження аудіо через yt-dlp…")
-            try {
-                return@withContext adapter.downloadAudio(
-                    url = valid.normalizedUrl,
-                    targetDir = targetDir,
-                    onProgress = onProgress
-                )
-            } catch (e: YtDlpException) {
-                throw MediaDownloadException(e.message ?: "Помилка yt-dlp.", e)
-            }
+        val effectiveUrl = valid.normalizedUrl
+        val shouldUseYtDlpDirectly = valid.isYouTube ||
+            (ytDlpAdapter != null && UrlValidator.isKnownExtractorUrl(effectiveUrl))
+
+        if (shouldUseYtDlpDirectly) {
+            return@withContext downloadViaYtDlp(
+                url = effectiveUrl,
+                targetDir = targetDir,
+                onStageDetail = onStageDetail,
+                onProgress = onProgress
+            )
         }
 
-        val effectiveUrl = valid.normalizedUrl
         val parsed = effectiveUrl.toHttpUrlOrNull()
         val lastSeg = parsed?.pathSegments?.lastOrNull { it.isNotBlank() }
         val title = lastSeg ?: parsed?.host ?: "Медіа з інтернету"
@@ -89,13 +87,53 @@ class UrlDownloadManager(
 
         targetDir.mkdirs()
         val destFile = File(targetDir, "download_${System.currentTimeMillis()}.$suggestedExt")
-        downloadWithSafeRedirects(effectiveUrl, destFile, onProgress).let { mime ->
-            DownloadedMedia(
-                file = destFile,
-                title = title,
-                mimeType = mime,
-                durationSec = null
+        try {
+            downloadWithSafeRedirects(effectiveUrl, destFile, onProgress).let { mime ->
+                DownloadedMedia(
+                    file = destFile,
+                    title = title,
+                    mimeType = mime,
+                    durationSec = null
+                )
+            }
+        } catch (fallback: WebPageFallbackException) {
+            destFile.delete()
+            if (ytDlpAdapter != null) {
+                return@withContext downloadViaYtDlp(
+                    url = effectiveUrl,
+                    targetDir = targetDir,
+                    onStageDetail = onStageDetail,
+                    onProgress = onProgress
+                )
+            }
+            throw MediaDownloadException(fallback.message ?: "За посиланням знаходиться вебсторінка.")
+        }
+    }
+
+    private suspend fun downloadViaYtDlp(
+        url: String,
+        targetDir: File,
+        onStageDetail: (String) -> Unit,
+        onProgress: (Float?) -> Unit
+    ): DownloadedMedia {
+        val adapter = ytDlpAdapter
+            ?: throw MediaDownloadException("Адаптер yt-dlp недоступний.")
+        if (!allowLoopbackForTests) {
+            val host = url.toHttpUrlOrNull()?.host.orEmpty()
+            UrlValidator.validateResolvedHost(host)?.let { err ->
+                throw MediaDownloadException(err)
+            }
+        }
+        ensureDiskSpace(targetDir, 16L * 1024L * 1024L)
+        onStageDetail("Завантаження аудіо через yt-dlp…")
+        return try {
+            adapter.downloadAudio(
+                url = url,
+                targetDir = targetDir,
+                onProgress = onProgress
             )
+        } catch (e: YtDlpException) {
+            throw MediaDownloadException(e.message ?: "Помилка yt-dlp.", e)
         }
     }
 
@@ -144,17 +182,20 @@ class UrlDownloadManager(
                     }
 
                     if (!response.isSuccessful) {
-                        throw MediaDownloadException(
-                            "Не вдалося завантажити медіа (HTTP ${response.code}). Спробуйте відкрити локальний файл."
-                        )
+                        val msg = "Не вдалося завантажити медіа (HTTP ${response.code})."
+                        if (response.code in setOf(400, 401, 403, 405, 406, 429)) {
+                            throw WebPageFallbackException(msg)
+                        }
+                        throw MediaDownloadException(msg)
                     }
 
                     val contentType = response.header("Content-Type")?.lowercase()?.substringBefore(';')?.trim()
                     if (contentType != null && isDisallowedContentType(contentType)) {
-                        throw MediaDownloadException(
-                            "За посиланням знаходиться вебсторінка ($contentType), а не аудіо чи відео. " +
-                                "Вкажіть пряме посилання на медіафайл, посилання YouTube або відкрийте локальний файл."
-                        )
+                        val msg = "За посиланням знаходиться вебсторінка ($contentType), а не прямий аудіо- чи відеофайл."
+                        if (contentType.startsWith("text/html") || contentType.startsWith("application/xhtml")) {
+                            throw WebPageFallbackException(msg)
+                        }
+                        throw MediaDownloadException(msg)
                     }
 
                     val contentLength = response.body?.contentLength() ?: -1L
@@ -181,8 +222,8 @@ class UrlDownloadManager(
                                     System.arraycopy(buf, 0, sniffBuf, sniffLen, copy)
                                     sniffLen += copy
                                     if (sniffLen >= 32 && looksLikeHtml(sniffBuf, sniffLen)) {
-                                        throw MediaDownloadException(
-                                            "Отримано HTML-сторінку замість аудіофайлу. Вкажіть пряме медіапосилання або локальний файл."
+                                        throw WebPageFallbackException(
+                                            "Отримано HTML-сторінку замість прямого аудіофайлу."
                                         )
                                     }
                                 }
@@ -209,8 +250,8 @@ class UrlDownloadManager(
                     }
                     if (sniffLen > 0 && looksLikeHtml(sniffBuf, sniffLen)) {
                         destFile.delete()
-                        throw MediaDownloadException(
-                            "Отримано HTML-сторінку замість аудіофайлу. Спробуйте локальний файл."
+                        throw WebPageFallbackException(
+                            "Отримано HTML-сторінку замість прямого аудіофайлу."
                         )
                     }
                     return contentType
@@ -219,13 +260,16 @@ class UrlDownloadManager(
                 call.cancel()
                 destFile.delete()
                 throw ce
+            } catch (e: WebPageFallbackException) {
+                destFile.delete()
+                throw e
             } catch (e: MediaDownloadException) {
                 destFile.delete()
                 throw e
             } catch (e: Exception) {
                 destFile.delete()
                 throw MediaDownloadException(
-                    "Помилка завантаження: ${e.message ?: e.javaClass.simpleName}. Спробуйте відкрити локальний файл.",
+                    "Помилка завантаження: ${e.message ?: e.javaClass.simpleName}.",
                     e
                 )
             }

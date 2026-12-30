@@ -30,6 +30,39 @@ object UrlValidator {
         "www.youtu.be"
     )
 
+    private val EXTRACTOR_BASE_DOMAINS = setOf(
+        "youtube.com",
+        "youtu.be",
+        "tiktok.com",
+        "instagram.com",
+        "instagr.am",
+        "facebook.com",
+        "fb.watch",
+        "fb.com",
+        "threads.net",
+        "threads.com",
+        "x.com",
+        "twitter.com",
+        "vimeo.com",
+        "twitch.tv",
+        "reddit.com",
+        "redd.it",
+        "soundcloud.com",
+        "dailymotion.com",
+        "dai.ly",
+        "t.me",
+        "streamable.com",
+        "rumble.com",
+        "ted.com",
+        "bilibili.com",
+        "b23.tv",
+        "loom.com",
+        "kick.com",
+        "pinterest.com",
+        "pin.it",
+        "linkedin.com"
+    )
+
     fun extractFirstUrl(sharedText: String): String? {
         val match = URL_REGEX.find(sharedText) ?: return null
         return match.value.trimEnd('.', ',', ';', ')', ']', '!', '?')
@@ -78,6 +111,13 @@ object UrlValidator {
     fun isYouTubeUrl(url: String): Boolean {
         val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return false
         return host in YOUTUBE_HOSTS
+    }
+
+    fun isKnownExtractorUrl(url: String): Boolean {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return false
+        return EXTRACTOR_BASE_DOMAINS.any { domain ->
+            host == domain || host.endsWith(".$domain")
+        }
     }
 
     fun validateUrlSyntax(rawUrl: String): UrlValidationResult {

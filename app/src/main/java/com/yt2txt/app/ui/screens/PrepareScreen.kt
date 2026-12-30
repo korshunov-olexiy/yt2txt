@@ -494,9 +494,15 @@ fun PrepareUrlScreen(
                     color = MaterialTheme.colorScheme.error
                 )
             } else if (validCount > 0) {
+                val firstUrl = draft.validUrls[0]
+                val kindLabel = when {
+                    firstUrl.isYouTube -> "YouTube"
+                    com.yt2txt.app.network.UrlValidator.isKnownExtractorUrl(firstUrl.normalizedUrl) -> "yt-dlp"
+                    else -> "HTTPS / yt-dlp"
+                }
                 Text(
                     text = if (validCount == 1) {
-                        "Готово 1 посилання (${if (draft.validUrls[0].isYouTube) "YouTube" else "HTTPS"})."
+                        "Готово 1 посилання ($kindLabel)."
                     } else {
                         "Черга з $validCount посилань — будуть оброблені послідовно. Додавайте ще через Enter або «Вставити»."
                     },
@@ -505,7 +511,7 @@ fun PrepareUrlScreen(
                 )
             } else {
                 Text(
-                    text = "Вставте одне або кілька HTTPS/YouTube посилань — кожне з нового рядка (Enter).",
+                    text = "Вставте одне або кілька посилань (YouTube, TikTok, веб-відео, аудіо) — кожне з нового рядка (Enter).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -515,8 +521,8 @@ fun PrepareUrlScreen(
             OutlinedTextField(
                 value = draft.inputText,
                 onValueChange = onInputChange,
-                label = { Text("HTTPS-посилання або YouTube (через Enter)") },
-                placeholder = { Text("https://youtu.be/...\nhttps://youtu.be/...\nhttps://example.com/audio.mp3") },
+                label = { Text("Посилання на відео або аудіо (через Enter)") },
+                placeholder = { Text("https://youtu.be/...\nhttps://vt.tiktok.com/...\nhttps://example.com/audio.mp3") },
                 isError = statusError != null,
                 modifier = Modifier
                     .fillMaxWidth()

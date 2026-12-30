@@ -9,6 +9,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -130,8 +131,8 @@ class YtDlpAdapter(
             addOption("--no-mtime")
             addOption("--socket-timeout", "25")
             addOption("--max-filesize", "500M")
-            // Prefer single audio-only container decodable natively by MediaCodec (no ffmpeg needed)
-            addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best")
+            // Prefer audio-only or muxed MP4 streams decodable natively by MediaCodec (no ffmpeg needed)
+            addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[ext=mp3]/bestaudio[ext=ogg]/bestaudio/best[ext=mp4]/best")
             addOption("-o", outputTemplate)
             addOption("--print", "before_dl:YT2TXT_TITLE:%(title)s")
             addOption("--print", "before_dl:YT2TXT_DURATION:%(duration)s")
@@ -165,11 +166,12 @@ class YtDlpAdapter(
             }
 
             val lines = response.out.orEmpty().lines().map { it.trim() }
+            val fallbackTitle = url.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Медіа з інтернету"
             val title = lines.lastOrNull { it.startsWith("YT2TXT_TITLE:") }
                 ?.removePrefix("YT2TXT_TITLE:")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() && it != "NA" }
-                ?: "YouTube"
+                ?: fallbackTitle
             val durationSec = lines.lastOrNull { it.startsWith("YT2TXT_DURATION:") }
                 ?.removePrefix("YT2TXT_DURATION:")
                 ?.trim()
@@ -190,7 +192,7 @@ class YtDlpAdapter(
 
             if (downloadedFile == null || !downloadedFile.isFile || downloadedFile.length() <= 0L) {
                 throw YtDlpException(
-                    "yt-dlp не створив аудіофайл. Спробуйте оновити yt-dlp у налаштуваннях або відкрити локальний файл."
+                    "yt-dlp не створив аудіофайл. Перевірте посилання або оновіть yt-dlp у Налаштуваннях."
                 )
             }
 
@@ -211,17 +213,19 @@ class YtDlpAdapter(
             cleanupPartialFiles(targetDir, workPrefix)
             val raw = e.message.orEmpty()
             val friendly = when {
+                raw.contains("Unsupported URL", ignoreCase = true) ->
+                    "За цим посиланням не знайдено підтримуваного відео чи аудіо. Перевірте адресу або змініть посилання."
                 raw.contains("Sign in", ignoreCase = true) || raw.contains("age", ignoreCase = true) ->
-                    "Відео вимагає авторизації або має вікові обмеження. YT2TXT не обходить обмеження доступу — відкрийте локальний файл."
+                    "Відео вимагає авторизації або має вікові обмеження. YT2TXT не обходить обмеження доступу."
                 raw.contains("DRM", ignoreCase = true) ->
-                    "Контент захищено DRM. Відкрийте локальний файл."
+                    "Контент захищено DRM і не може бути завантажений."
                 raw.contains("Private video", ignoreCase = true) || raw.contains("Video unavailable", ignoreCase = true) ->
-                    "Відео недоступне або приватне. Перевірте посилання або відкрийте локальний файл."
+                    "Відео недоступне або приватне. Перевірте чи виправте посилання."
                 raw.contains("geo", ignoreCase = true) || raw.contains("country", ignoreCase = true) ->
-                    "Відео недоступне у вашому регіоні. Скористайтеся локальним файлом."
+                    "Відео недоступне у вашому регіоні."
                 else ->
                     "Не вдалося завантажити через yt-dlp: ${raw.take(220).ifBlank { e.javaClass.simpleName }}. " +
-                        "Спробуйте оновити yt-dlp у Налаштуваннях або відкрити локальний файл."
+                        "Перевірте посилання або оновіть yt-dlp у Налаштуваннях."
             }
             throw YtDlpException(friendly, e)
         }

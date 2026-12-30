@@ -535,6 +535,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         orchestrator.retryOrSelectLanguage(documentId, manualLanguage)
     }
 
+    fun retryDocumentWithUrl(documentId: String, rawUrl: String) {
+        val candidate = UrlValidator.extractFirstUrl(rawUrl) ?: rawUrl.trim()
+        when (val res = UrlValidator.validateUrlSyntax(candidate)) {
+            is UrlValidationResult.Invalid -> {
+                emitSnackbar(res.reason)
+            }
+            is UrlValidationResult.Valid -> {
+                if (orchestrator.isBusy()) {
+                    emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
+                    return
+                }
+                orchestrator.retryWithUpdatedUrl(
+                    documentId = documentId,
+                    newUrl = res.normalizedUrl,
+                    isYouTube = res.isYouTube
+                )
+            }
+        }
+    }
+
     fun renameDocument(documentId: String, newTitle: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.renameDocument(documentId, newTitle)

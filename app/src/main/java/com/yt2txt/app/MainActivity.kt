@@ -512,14 +512,14 @@ private fun DetailPaneRouter(
                     onBack = viewModel::openHome,
                     onCancelJob = viewModel::cancelActiveJob,
                     onRetry = { manualLang -> viewModel.retryDocument(doc.id, manualLang) },
+                    onRetryWithUrl = { newUrl -> viewModel.retryDocumentWithUrl(doc.id, newUrl) },
                     onDismissError = { viewModel.clearDocumentError(doc.id) },
                     onRename = { newName -> viewModel.renameDocument(doc.id, newName) },
                     onDeleteLocalMediaOnly = { viewModel.deleteLocalMediaOnly(doc.id) },
                     onDeleteDocument = { viewModel.deleteDocument(doc.id) },
                     onExport = { fmt -> viewModel.exportDocument(doc, selectedCues, translationMap, fmt) },
                     onShare = viewModel::shareText,
-                    onRequestGemini = { op -> viewModel.requestGeminiAction(doc, op) },
-                    onOpenLocalFileFallback = onOpenFilePicker
+                    onRequestGemini = { op -> viewModel.requestGeminiAction(doc, op) }
                 )
             }
         }
