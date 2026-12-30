@@ -16,7 +16,7 @@ YT2TXT перетворює запис голосу з мікрофона, ло�
 - `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, ABI: `arm64-v8a`
 - Gradle Wrapper `8.11.1`, AGP `8.7.3`, Kotlin `2.1.0`, KSP `2.1.0-1.0.29`
 - JDK `21`, Android NDK `27.2.12479018`, CMake `3.22.1`, Rust `stable` (`aarch64-linux-android`)
-- YouTube-адаптер: `NewPipeExtractor v0.26.5` (GPL-3.0-or-later, лише відкриті аудіодоріжки, без плейлистів і без обходу DRM/авторизації)
+- YouTube-адаптер: вбудований **`yt-dlp`** через `io.github.junkfood02.youtubedl-android:library:0.18.1` (без Termux і без зайвого FFmpeg; підтримка оновлення `yt-dlp` у Налаштуваннях з каналів `Stable` / `Nightly`, лише відкриті аудіодоріжки, без плейлистів і без обходу DRM/авторизації)
 
 ## Повторна збірка
 
@@ -52,10 +52,10 @@ export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
 ## Відомі обмеження
 
 - Вбудована модель TinyASR `en-ru-uk.tzf` підтримує лише українську, англійську та російську мови (одна мова на запис).
-- YouTube-адаптер (`NewPipeExtractor`) працює лише з відкритим дозволеним контентом; відео з DRM, авторизацією, віковими/регіональними обмеженнями або тимчасовими змінами API YouTube можуть бути недоступні — у такому разі скористайтеся локальним файлом.
+- Адаптер YouTube (`yt-dlp` / `youtubedl-android 0.18.1`) працює лише з відкритим дозволеним контентом; відео з DRM, авторизацією, віковими/регіональними обмеженнями можуть бути недоступні — у разі змін API YouTube оновіть `yt-dlp` у Налаштуваннях або відкрийте локальний файл.
 - У безкоштовному режимі Gemini API дані, надіслані до Google, можуть використовуватися для покращення продуктів і переглядатися людьми — не надсилайте конфіденційні записи.
 - APK у Releases має **debug-підпис** і призначений для тестування та особистого використання.
 
 ## Ліцензії
 
-- Власний код YT2TXT: див. `THIRD_PARTY_LICENSES.md` та ліцензії залежностей (зокрема TinyASR — Apache-2.0 у `native/tinyasr/LICENSE`, NewPipeExtractor — GPL-3.0-or-later, Media3/AndroidX — Apache-2.0, OkHttp — Apache-2.0).
+- Власний код YT2TXT: див. `THIRD_PARTY_LICENSES.md` та ліцензії залежностей (зокрема TinyASR — Apache-2.0 у `native/tinyasr/LICENSE`, `youtubedl-android` — GPL-3.0, `yt-dlp` — Unlicense, Media3/AndroidX — Apache-2.0, OkHttp — Apache-2.0).

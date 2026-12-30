@@ -81,4 +81,45 @@ class UrlValidatorAndDownloadTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun downloadManager_routesYouTubeUrlsToYtDlpAdapter() = runTest {
+        val tmpDir = File.createTempFile("ytdlp_test", "").apply { delete(); mkdirs() }
+        try {
+            val fakeAudio = File(tmpDir, "video.m4a").apply { writeBytes(ByteArray(256) { 0x22 }) }
+            var calledUrl: String? = null
+            val fakeAdapter = object : MediaExtractorAdapter {
+                override suspend fun ensureInitialized() {}
+                override suspend fun getVersion(): String = "2026.12.01"
+                override suspend fun update(channel: YtDlpUpdateChannel): YtDlpUpdateResult =
+                    YtDlpUpdateResult(false, "2026.12.01", "OK")
+
+                override suspend fun downloadAudio(
+                    url: String,
+                    targetDir: File,
+                    onProgress: (Float?) -> Unit
+                ): DownloadedMedia {
+                    calledUrl = url
+                    onProgress(0.5f)
+                    onProgress(1.0f)
+                    return DownloadedMedia(fakeAudio, "Sample YT Title", "audio/mp4", 125L)
+                }
+            }
+
+            val manager = UrlDownloadManager(ytDlpAdapter = fakeAdapter)
+            var lastProgress: Float? = null
+            val downloaded = manager.downloadMedia(
+                rawUrl = "https://youtu.be/dQw4w9WgXcQ",
+                targetDir = tmpDir,
+                onProgress = { lastProgress = it }
+            )
+
+            assertEquals("https://youtu.be/dQw4w9WgXcQ", calledUrl)
+            assertEquals("Sample YT Title", downloaded.title)
+            assertEquals(125L, downloaded.durationSec)
+            assertEquals(1.0f, lastProgress)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

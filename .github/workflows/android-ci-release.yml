@@ -118,7 +118,7 @@ jobs:
           fi
           SHA256="$(awk '{print $1}' dist/yt2txt-arm64-v8a-debug.apk.sha256)"
           SIZE="$(stat -c%s dist/yt2txt-arm64-v8a-debug.apk)"
-          NOTES="YT2TXT Android (arm64-v8a, **debug-підпис**)\n\n- Commit: \`${GITHUB_SHA}\`\n- Розмір APK: \`${SIZE}\` байт\n- SHA-256: \`${SHA256}\`\n- Вбудований TinyASR (\`c2e03f26442ab2e4b9e14c3919a85eede2f86d84\`), офлайн uk/en/ru + Silero VAD + TinyLID\n- 16 KB ELF alignment перевірено, \`apksigner verify\` пройдено"
+          NOTES="YT2TXT Android (arm64-v8a, **debug-підпис**)\n\n- Commit: \`${GITHUB_SHA}\`\n- Розмір APK: \`${SIZE}\` байт\n- SHA-256: \`${SHA256}\`\n- Вбудований TinyASR (\`c2e03f26442ab2e4b9e14c3919a85eede2f86d84\`), офлайн uk/en/ru + Silero VAD + TinyLID\n- Вбудований **yt-dlp** (\`youtubedl-android 0.18.1\`) з оновленням у Налаштуваннях (Stable / Nightly)\n- 16 KB ELF alignment для \`libyt2txt_tinyasr.so\` перевірено, \`apksigner verify\` пройдено"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/yt2txt-arm64-v8a-debug.apk dist/yt2txt-arm64-v8a-debug.apk.sha256 --clobber

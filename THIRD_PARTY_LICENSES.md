@@ -6,9 +6,9 @@ This project bundles or depends on the following open-source software:
    - License: Apache-2.0 (see `native/tinyasr/LICENSE`)
    - Used for on-device speech recognition (`en-ru-uk.tzf`), language identification (`tinylid.bin`), and Silero VAD (`silero_vad.onnx`).
 
-2. **NewPipeExtractor** (`TeamNewPipe/NewPipeExtractor`, `v0.26.5`)
-   - License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
-   - Used to extract single audio streams from permitted YouTube URLs.
+2. **youtubedl-android** (`io.github.junkfood02.youtubedl-android:library:0.18.1`) & **yt-dlp**
+   - License: GPL-3.0 (`youtubedl-android`), The Unlicense (`yt-dlp`)
+   - Used to embed and update `yt-dlp` for downloading single audio streams from permitted YouTube URLs.
 
 3. **AndroidX / Jetpack Compose / Room / Media3 ExoPlayer**
    - License: Apache-2.0

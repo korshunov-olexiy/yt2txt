@@ -28,6 +28,7 @@ class GeminiSettingsStore(context: Context) {
         private const val KEY_SELECTED_MODEL = "selected_model_name"
         private const val KEY_LAYOUT_MODE = "ui_layout_mode"
         private const val KEY_THEME_MODE = "ui_theme_mode"
+        private const val KEY_YTDLP_CHANNEL = "ytdlp_update_channel"
         private const val GCM_TAG_BITS = 128
     }
 
@@ -115,6 +116,11 @@ class GeminiSettingsStore(context: Context) {
     fun getThemeMode(): String = prefs.getString(KEY_THEME_MODE, "SYSTEM") ?: "SYSTEM"
     fun setThemeMode(mode: String) {
         prefs.edit().putString(KEY_THEME_MODE, mode).apply()
+    }
+
+    fun getYtDlpChannel(): String = prefs.getString(KEY_YTDLP_CHANNEL, "STABLE") ?: "STABLE"
+    fun setYtDlpChannel(channel: String) {
+        prefs.edit().putString(KEY_YTDLP_CHANNEL, channel).apply()
     }
 
     private fun getOrCreateKey(): SecretKey {

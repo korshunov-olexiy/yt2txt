@@ -75,7 +75,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // Required by youtubedl-android so bundled Python runtime executes from nativeLibraryDir
+            useLegacyPackaging = true
         }
         resources {
             excludes += setOf(
@@ -132,7 +133,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.newpipe.extractor)
+    implementation(libs.youtubedl.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

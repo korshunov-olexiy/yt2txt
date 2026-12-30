@@ -2,10 +2,9 @@
 -keep class com.yt2txt.app.asr.TinyAsrNative { *; }
 -keep class com.yt2txt.app.asr.TinyAsrNative$** { *; }
 
-# Keep NewPipeExtractor JS runtime classes
--keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.classfile.ClassFileWriter
--dontwarn org.mozilla.javascript.tools.**
+# Keep youtubedl-android classes
+-keep class com.yausername.youtubedl_android.** { *; }
+-dontwarn com.yausername.youtubedl_android.**
 
 # Keep Kotlinx Serialization models
 -keepattributes *Annotation*, InnerClasses

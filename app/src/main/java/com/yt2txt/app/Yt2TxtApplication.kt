@@ -10,6 +10,7 @@ import com.yt2txt.app.gemini.GeminiApiClient
 import com.yt2txt.app.gemini.GeminiFreeTierCatalog
 import com.yt2txt.app.gemini.GeminiSettingsStore
 import com.yt2txt.app.network.UrlDownloadManager
+import com.yt2txt.app.network.YtDlpAdapter
 import com.yt2txt.app.worker.JobOrchestrator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,8 @@ class Yt2TxtApplication : Application() {
         private set
     lateinit var audioDecoder: AudioDecoder
         private set
+    lateinit var ytDlpAdapter: YtDlpAdapter
+        private set
     lateinit var urlDownloadManager: UrlDownloadManager
         private set
     lateinit var geminiSettingsStore: GeminiSettingsStore
@@ -48,7 +51,8 @@ class Yt2TxtApplication : Application() {
         repository = TranscriptRepository(database.transcriptDao(), mediaSourceManager)
         modelAssetManager = ModelAssetManager(this)
         audioDecoder = AudioDecoder(this)
-        urlDownloadManager = UrlDownloadManager()
+        ytDlpAdapter = YtDlpAdapter(this)
+        urlDownloadManager = UrlDownloadManager(ytDlpAdapter = ytDlpAdapter)
         geminiSettingsStore = GeminiSettingsStore(this)
         geminiApiClient = GeminiApiClient()
 

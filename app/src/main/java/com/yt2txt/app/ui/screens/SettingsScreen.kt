@@ -56,7 +56,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.yt2txt.app.gemini.GeminiModelInfo
+import com.yt2txt.app.network.YtDlpUpdateChannel
 import com.yt2txt.app.ui.GeminiSettingsUiState
+import com.yt2txt.app.ui.YtDlpUiState
 import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.TabularTimestampStyle
 import com.yt2txt.app.ui.theme.ThemePreference
@@ -68,11 +70,14 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     state: GeminiSettingsUiState,
+    ytDlpState: YtDlpUiState,
     layoutMode: FoldableLayoutMode,
     themePreference: ThemePreference,
     onBack: () -> Unit,
     onLayoutModeChange: (FoldableLayoutMode) -> Unit,
     onThemeChange: (ThemePreference) -> Unit,
+    onYtDlpChannelChange: (YtDlpUpdateChannel) -> Unit,
+    onUpdateYtDlp: () -> Unit,
     onKeyInputChange: (String) -> Unit,
     onVerifyAndRefresh: (useEnteredKey: Boolean) -> Unit,
     onDeleteKey: () -> Unit,
@@ -169,6 +174,95 @@ fun SettingsScreen(
                         label = { Text("Темна") },
                         modifier = Modifier.height(48.dp)
                     )
+                }
+            }
+
+            item { HorizontalDivider() }
+
+            // Embedded yt-dlp section
+            item {
+                Text(
+                    text = "Завантажувач YouTube (yt-dlp)",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Spacer(Modifier.height(6.dp))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                ytDlpState.isLoadingVersion -> "Версія yt-dlp: перевірка…"
+                                !ytDlpState.version.isNullOrBlank() -> "Встановлена версія yt-dlp: ${ytDlpState.version}"
+                                else -> "Вбудований yt-dlp готовий до роботи"
+                            },
+                            style = TabularTimestampStyle,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "yt-dlp вбудовано в застосунок (без Termux). Якщо YouTube змінив формат сторінок, оновіть yt-dlp без перезбірки APK.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = ytDlpState.channel == YtDlpUpdateChannel.STABLE,
+                                onClick = { onYtDlpChannelChange(YtDlpUpdateChannel.STABLE) },
+                                enabled = !ytDlpState.isUpdating,
+                                label = { Text("Stable") },
+                                modifier = Modifier.height(48.dp)
+                            )
+                            FilterChip(
+                                selected = ytDlpState.channel == YtDlpUpdateChannel.NIGHTLY,
+                                onClick = { onYtDlpChannelChange(YtDlpUpdateChannel.NIGHTLY) },
+                                enabled = !ytDlpState.isUpdating,
+                                label = { Text("Nightly") },
+                                modifier = Modifier.height(48.dp)
+                            )
+                        }
+                        Button(
+                            onClick = onUpdateYtDlp,
+                            enabled = !ytDlpState.isUpdating,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            if (ytDlpState.isUpdating) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.height(20.dp).width(20.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Оновлення yt-dlp…")
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Оновити yt-dlp")
+                            }
+                        }
+                        ytDlpState.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        ytDlpState.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             }
 

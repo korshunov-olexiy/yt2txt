@@ -134,6 +134,7 @@ private fun Yt2TxtAppRoot(
     val prepareFile by viewModel.prepareFile.collectAsStateWithLifecycle()
     val prepareUrl by viewModel.prepareUrl.collectAsStateWithLifecycle()
     val geminiSettings by viewModel.geminiSettings.collectAsStateWithLifecycle()
+    val ytDlpState by viewModel.ytDlpState.collectAsStateWithLifecycle()
     val pendingConsent by viewModel.pendingGeminiConsent.collectAsStateWithLifecycle()
     val layoutMode by viewModel.layoutMode.collectAsStateWithLifecycle()
     val themePref by viewModel.themePreference.collectAsStateWithLifecycle()
@@ -287,6 +288,7 @@ private fun Yt2TxtAppRoot(
                             prepareFile = prepareFile,
                             prepareUrl = prepareUrl,
                             geminiSettings = geminiSettings,
+                            ytDlpState = ytDlpState,
                             layoutMode = layoutMode,
                             themePref = themePref,
                             hasMicPermission = hasMicPermission,
@@ -380,6 +382,7 @@ private fun DetailPaneRouter(
     prepareFile: com.yt2txt.app.ui.PrepareFileDraft,
     prepareUrl: com.yt2txt.app.ui.PrepareUrlDraft,
     geminiSettings: com.yt2txt.app.ui.GeminiSettingsUiState,
+    ytDlpState: com.yt2txt.app.ui.YtDlpUiState,
     layoutMode: FoldableLayoutMode,
     themePref: com.yt2txt.app.ui.theme.ThemePreference,
     hasMicPermission: Boolean,
@@ -467,11 +470,14 @@ private fun DetailPaneRouter(
         DetailDestination.SETTINGS_GEMINI -> {
             SettingsScreen(
                 state = geminiSettings,
+                ytDlpState = ytDlpState,
                 layoutMode = layoutMode,
                 themePreference = themePref,
                 onBack = viewModel::closeGeminiSettings,
                 onLayoutModeChange = viewModel::setLayoutMode,
                 onThemeChange = viewModel::setThemePreference,
+                onYtDlpChannelChange = viewModel::setYtDlpChannel,
+                onUpdateYtDlp = viewModel::updateYtDlp,
                 onKeyInputChange = viewModel::updateGeminiKeyInput,
                 onVerifyAndRefresh = viewModel::verifyKeyAndRefreshModels,
                 onDeleteKey = viewModel::deleteGeminiKey,

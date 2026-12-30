@@ -28,7 +28,7 @@ class UrlDownloadManager(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .build(),
-    private val youtubeAdapter: YouTubeExtractorAdapter = YouTubeExtractorAdapter(baseClient),
+    private val ytDlpAdapter: MediaExtractorAdapter? = null,
     private val allowLoopbackForTests: Boolean = false
 ) {
     companion object {
@@ -62,29 +62,30 @@ class UrlDownloadManager(
             is UrlValidationResult.Valid -> validation
         }
 
-        val effectiveUrl: String
-        val title: String
-        val durationSec: Long?
-        val suggestedExt: String
-
         if (valid.isYouTube) {
-            onStageDetail("Отримання аудіодоріжки YouTube…")
-            val yt = youtubeAdapter.extractAudio(valid.normalizedUrl)
-            effectiveUrl = yt.audioStreamUrl
-            title = yt.title
-            durationSec = yt.durationSec
-            suggestedExt = yt.fileExtension
-        } else {
-            effectiveUrl = valid.normalizedUrl
-            val parsed = effectiveUrl.toHttpUrlOrNull()
-            val lastSeg = parsed?.pathSegments?.lastOrNull { it.isNotBlank() }
-            title = lastSeg ?: parsed?.host ?: "Медіа з інтернету"
-            durationSec = null
-            suggestedExt = lastSeg?.substringAfterLast('.', "")
-                ?.lowercase()
-                ?.takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
-                ?: "media"
+            val adapter = ytDlpAdapter
+                ?: throw MediaDownloadException("Адаптер yt-dlp недоступний. Спробуйте відкрити локальний файл.")
+            ensureDiskSpace(targetDir, 16L * 1024L * 1024L)
+            onStageDetail("Завантаження аудіо через yt-dlp…")
+            try {
+                return@withContext adapter.downloadAudio(
+                    url = valid.normalizedUrl,
+                    targetDir = targetDir,
+                    onProgress = onProgress
+                )
+            } catch (e: YtDlpException) {
+                throw MediaDownloadException(e.message ?: "Помилка yt-dlp.", e)
+            }
         }
+
+        val effectiveUrl = valid.normalizedUrl
+        val parsed = effectiveUrl.toHttpUrlOrNull()
+        val lastSeg = parsed?.pathSegments?.lastOrNull { it.isNotBlank() }
+        val title = lastSeg ?: parsed?.host ?: "Медіа з інтернету"
+        val suggestedExt = lastSeg?.substringAfterLast('.', "")
+            ?.lowercase()
+            ?.takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+            ?: "media"
 
         targetDir.mkdirs()
         val destFile = File(targetDir, "download_${System.currentTimeMillis()}.$suggestedExt")
@@ -93,7 +94,7 @@ class UrlDownloadManager(
                 file = destFile,
                 title = title,
                 mimeType = mime,
-                durationSec = durationSec
+                durationSec = null
             )
         }
     }
@@ -249,6 +250,7 @@ class UrlDownloadManager(
     }
 
     private fun ensureDiskSpace(dir: File, neededBytes: Long) {
+        dir.mkdirs()
         val available = try {
             val statBytes = StatFs(dir.absolutePath).availableBytes
             if (statBytes > 0L) statBytes else dir.usableSpace

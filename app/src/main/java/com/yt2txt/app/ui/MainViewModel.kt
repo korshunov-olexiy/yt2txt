@@ -17,6 +17,7 @@ import com.yt2txt.app.gemini.GeminiModelInfo
 import com.yt2txt.app.gemini.GeminiOperation
 import com.yt2txt.app.network.UrlValidationResult
 import com.yt2txt.app.network.UrlValidator
+import com.yt2txt.app.network.YtDlpUpdateChannel
 import com.yt2txt.app.service.AudioRecordingService
 import com.yt2txt.app.service.RecordingPhase
 import com.yt2txt.app.service.RecordingState
@@ -62,6 +63,15 @@ data class PrepareUrlDraft(
     val fromShareIntent: Boolean = false,
     val selectedLanguage: String = "auto",
     val validationError: String? = null
+)
+
+data class YtDlpUiState(
+    val version: String? = null,
+    val channel: YtDlpUpdateChannel = YtDlpUpdateChannel.STABLE,
+    val isLoadingVersion: Boolean = false,
+    val isUpdating: Boolean = false,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
 )
 
 data class GeminiSettingsUiState(
@@ -110,6 +120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val geminiStore = app.geminiSettingsStore
     private val geminiApi = app.geminiApiClient
     private val geminiCatalog = app.geminiCatalog
+    private val ytDlpAdapter = app.ytDlpAdapter
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
@@ -149,6 +160,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _geminiSettings = MutableStateFlow(loadInitialGeminiSettings())
     val geminiSettings: StateFlow<GeminiSettingsUiState> = _geminiSettings.asStateFlow()
+
+    private val _ytDlpState = MutableStateFlow(
+        YtDlpUiState(
+            channel = runCatching { YtDlpUpdateChannel.valueOf(geminiStore.getYtDlpChannel()) }
+                .getOrDefault(YtDlpUpdateChannel.STABLE)
+        )
+    )
+    val ytDlpState: StateFlow<YtDlpUiState> = _ytDlpState.asStateFlow()
 
     val activeJob: StateFlow<ActiveJobUiState> = orchestrator.activeJob
     val recordingState: StateFlow<RecordingState> = AudioRecordingService.state
@@ -291,6 +310,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openGeminiSettings(returnToDocumentId: String? = null) {
         _geminiSettings.update { it.copy(returnDocumentId = returnToDocumentId) }
         _destination.value = DetailDestination.SETTINGS_GEMINI
+        refreshYtDlpVersionIfNeeded()
+    }
+
+    fun refreshYtDlpVersionIfNeeded() {
+        val cur = _ytDlpState.value
+        if (cur.version != null || cur.isLoadingVersion || cur.isUpdating) return
+        viewModelScope.launch {
+            _ytDlpState.update { it.copy(isLoadingVersion = true, errorMessage = null) }
+            try {
+                val ver = ytDlpAdapter.getVersion()
+                _ytDlpState.update { it.copy(version = ver ?: "вбудовано", isLoadingVersion = false) }
+            } catch (e: Exception) {
+                _ytDlpState.update {
+                    it.copy(
+                        isLoadingVersion = false,
+                        errorMessage = e.message ?: "Не вдалося отримати версію yt-dlp."
+                    )
+                }
+            }
+        }
+    }
+
+    fun setYtDlpChannel(channel: YtDlpUpdateChannel) {
+        geminiStore.setYtDlpChannel(channel.name)
+        _ytDlpState.update { it.copy(channel = channel, statusMessage = null, errorMessage = null) }
+    }
+
+    fun updateYtDlp() {
+        if (_ytDlpState.value.isUpdating) return
+        val channel = _ytDlpState.value.channel
+        viewModelScope.launch {
+            _ytDlpState.update {
+                it.copy(isUpdating = true, statusMessage = null, errorMessage = null)
+            }
+            try {
+                val res = ytDlpAdapter.update(channel)
+                _ytDlpState.update {
+                    it.copy(
+                        isUpdating = false,
+                        version = res.version ?: it.version,
+                        statusMessage = res.message,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: Exception) {
+                _ytDlpState.update {
+                    it.copy(
+                        isUpdating = false,
+                        errorMessage = e.message ?: "Помилка оновлення yt-dlp."
+                    )
+                }
+            }
+        }
     }
 
     fun closeGeminiSettings() {
