@@ -45,9 +45,12 @@ class WavFileWriter(
     fun finish(): Long {
         if (!closed) {
             closed = true
-            writeHeader(dataBytesWritten)
-            raf.fd.sync()
-            raf.close()
+            try {
+                writeHeader(dataBytesWritten)
+                raf.fd.sync()
+            } finally {
+                raf.close()
+            }
         }
         return totalDurationMs()
     }

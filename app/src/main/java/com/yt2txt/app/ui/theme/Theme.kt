@@ -132,12 +132,6 @@ enum class ThemePreference {
     SYSTEM, LIGHT, DARK
 }
 
-enum class FoldableLayoutMode {
-    AUTO,           // Pixel Fold adaptive: compact when folded, list-detail when unfolded
-    COMPACT_SINGLE, // Force single-pane (folded phone mode)
-    FOLD_DUAL_PANE  // Force two-pane list-detail (Pixel Fold 2023 unfolded mode)
-}
-
 @Composable
 fun Yt2TxtTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,

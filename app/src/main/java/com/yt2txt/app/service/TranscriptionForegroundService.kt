@@ -10,6 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.yt2txt.app.MainActivity
@@ -36,12 +42,9 @@ class TranscriptionForegroundService : Service() {
         const val CHANNEL_ID = "yt2txt_processing"
         const val NOTIFICATION_ID = 1002
         const val ACTION_START_OR_UPDATE = "com.yt2txt.app.action.PROC_UPDATE"
-        const val ACTION_STOP_SERVICE = "com.yt2txt.app.action.PROC_STOP"
         const val ACTION_USER_CANCEL = "com.yt2txt.app.action.PROC_CANCEL"
 
-        const val EXTRA_TITLE = "title"
-        const val EXTRA_STAGE = "stage"
-        const val EXTRA_PROGRESS = "progress"
+        private var lastUpdate = 0L
 
         @Volatile
         var onCancelRequested: (() -> Unit)? = null
@@ -49,37 +52,39 @@ class TranscriptionForegroundService : Service() {
         private val _jobState = MutableStateFlow(ActiveJobNotificationState())
         val jobState: StateFlow<ActiveJobNotificationState> = _jobState.asStateFlow()
 
-        fun startOrUpdate(context: Context, docId: String, title: String, stageText: String, progress: Float?) {
-            _jobState.value = ActiveJobNotificationState(
-                documentId = docId,
-                title = title,
-                stageText = stageText,
-                progress = progress,
-                isRunning = true
-            )
-            val intent = Intent(context, TranscriptionForegroundService::class.java).apply {
-                action = ACTION_START_OR_UPDATE
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_STAGE, stageText)
-                putExtra(EXTRA_PROGRESS, progress ?: -1f)
-            }
-            try {
-                ContextCompat.startForegroundService(context, intent)
-            } catch (_: Exception) {
-                // Fallback safely if background launch restricted on newer Android
+        @Synchronized
+        fun startOrUpdate(
+            context: Context, docId: String, title: String, stageText: String,
+            progress: Float?, immediate: Boolean
+        ) {
+            val first = !_jobState.value.isRunning
+            val now = SystemClock.elapsedRealtime()
+            if (!first && !immediate && now - lastUpdate < 750L) return
+            lastUpdate = now
+            _jobState.value = ActiveJobNotificationState(docId, title, stageText, progress, true)
+            if (first) {
+                try {
+                    ContextCompat.startForegroundService(
+                        context, Intent(context, TranscriptionForegroundService::class.java).setAction(ACTION_START_OR_UPDATE)
+                    )
+                } catch (_: IllegalStateException) {
+                    // Background start restricted. The UI still observes the application job.
+                } catch (_: SecurityException) {
+                    // Notification unavailable.
+                }
             }
         }
 
+        @Synchronized
         fun stop(context: Context) {
-            _jobState.value = ActiveJobNotificationState(isRunning = false)
-            try {
-                context.startService(
-                    Intent(context, TranscriptionForegroundService::class.java).setAction(ACTION_STOP_SERVICE)
-                )
-            } catch (_: Exception) {
-            }
+            if (!_jobState.value.isRunning) return
+            _jobState.value = ActiveJobNotificationState()
+            context.stopService(Intent(context, TranscriptionForegroundService::class.java))
         }
     }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var observing = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,24 +100,43 @@ class TranscriptionForegroundService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-            ACTION_STOP_SERVICE -> {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
             ACTION_START_OR_UPDATE -> {
-                val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { getString(R.string.notif_processing_title) }
-                val stage = intent.getStringExtra(EXTRA_STAGE).orEmpty()
-                val rawProgress = intent.getFloatExtra(EXTRA_PROGRESS, -1f)
-                val progress = if (rawProgress >= 0f) rawProgress.coerceIn(0f, 1f) else null
-                val notif = buildNotification(title, stage, progress)
+                val state = jobState.value
+                if (!state.isRunning) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                val notif = buildNotification(state.title, state.stageText, state.progress)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 } else {
                     startForeground(NOTIFICATION_ID, notif)
                 }
+                if (!observing) {
+                    observing = true
+                    scope.launch {
+                        jobState.collect { item ->
+                            if (item.isRunning) {
+                                val updated = buildNotification(item.title, item.stageText, item.progress)
+                                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, updated)
+                            }
+                        }
+                    }
+                }
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        onCancelRequested?.invoke()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     private fun buildNotification(title: String, stage: String, progress: Float?): Notification {
@@ -131,7 +155,7 @@ class TranscriptionForegroundService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
+            .setContentTitle(title.ifBlank { getString(R.string.notif_processing_title) })
             .setContentText(stage)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

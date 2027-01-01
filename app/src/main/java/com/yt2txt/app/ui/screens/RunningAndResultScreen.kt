@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.saveable.listSaver
+import com.yt2txt.app.ui.OutputAction
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -135,22 +139,79 @@ class DocumentViewState {
     var currentMatchCursor by mutableIntStateOf(0)
     var scrollToMatchTrigger by mutableIntStateOf(0)
 
-    fun resetForNewDocument() {
-        selectedTab = ResultTab.ORIGINAL
-        useProofread = false
-        searchQuery = ""
+    var positionMs by mutableLongStateOf(0L)
+    var speed by mutableFloatStateOf(1f)
+    var resumePlayback by mutableStateOf(false)
+    var showSearch by mutableStateOf(false)
+
+    fun select(tab: ResultTab, proofread: Boolean = useProofread) {
+        selectedTab = tab
+        useProofread = proofread
         currentMatchCursor = 0
-        scrollToMatchTrigger = 0
+    }
+
+    fun textFormat() = when (selectedTab) {
+        ResultTab.SUMMARY -> "summary.txt"
+        ResultTab.TRANSLATION -> "uk.txt"
+        ResultTab.ORIGINAL -> if (useProofread) "proofread.txt" else "txt"
+    }
+}
+
+private val stateSaver = listSaver<DocumentViewState, Any>(
+    save = { listOf(it.selectedTab.name, it.useProofread, it.searchQuery, it.currentMatchCursor,
+        it.positionMs, it.speed, it.resumePlayback, it.showSearch) },
+    restore = { values ->
+        DocumentViewState().apply {
+            select(ResultTab.valueOf(values[0] as String), values[1] as Boolean)
+            searchQuery = values[2] as String
+            currentMatchCursor = values[3] as Int
+            positionMs = values[4] as Long
+            speed = values[5] as Float
+            resumePlayback = values[6] as Boolean
+            showSearch = values[7] as Boolean
+        }
+    }
+)
+
+@Composable
+fun rememberDocumentViewState(documentId: String?, version: Int?): DocumentViewState =
+    rememberSaveable(documentId, version, saver = stateSaver) { DocumentViewState() }
+
+internal fun cueAt(cues: List<TranscriptCue>, time: Long): Int {
+    var lo = 0
+    var hi = cues.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (cues[mid].startMs <= time) lo = mid + 1 else hi = mid
+    }
+    return lo - 1
+}
+
+internal data class SearchHit(val item: Int, val offset: Int)
+
+internal fun findMatches(lines: List<String>, query: String): List<SearchHit> {
+    val q = query.trim()
+    if (q.isEmpty()) return emptyList()
+    return buildList {
+        for ((index, text) in lines.withIndex()) {
+            var offset = text.indexOf(q, ignoreCase = true)
+            while (offset >= 0) {
+                add(SearchHit(index, offset))
+                offset = text.indexOf(q, offset + q.length, ignoreCase = true)
+            }
+        }
     }
 }
 
 @Composable
-fun rememberDocumentViewState(documentId: String?): DocumentViewState {
-    val state = remember { DocumentViewState() }
-    LaunchedEffect(documentId) {
-        state.resetForNewDocument()
-    }
-    return state
+private fun rememberMatches(
+    cues: List<TranscriptCue>, summary: String?, state: DocumentViewState
+): List<SearchHit> = remember(cues, summary, state.selectedTab, state.searchQuery) {
+    if (state.searchQuery.isBlank()) emptyList()
+    else findMatches(
+        if (state.selectedTab == ResultTab.SUMMARY) summary.orEmpty().lines() else cues.map { it.text },
+        state.searchQuery
+    )
 }
 
 /**
@@ -183,8 +244,7 @@ fun DocumentDetailScreen(
     onRename: (String) -> Unit,
     onDeleteLocalMediaOnly: () -> Unit,
     onDeleteDocument: () -> Unit,
-    onExport: (format: String) -> Unit,
-    onShare: (title: String, text: String) -> Unit,
+    onOutput: (format: String, action: OutputAction) -> Unit,
     onRequestGemini: (GeminiOperation) -> Unit
 ) {
     val isRunningThisDoc = activeJob.isRunning && activeJob.documentId == doc.id
@@ -206,16 +266,14 @@ fun DocumentDetailScreen(
     }
 
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var showSearch by rememberSaveable(doc.id) { mutableStateOf(false) }
-    var showGeminiMenu by remember { mutableStateOf(false) }
-    var showMoreMenu by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
+    var showGeminiMenu by remember(doc.id) { mutableStateOf(false) }
+    var showMoreMenu by remember(doc.id) { mutableStateOf(false) }
+    var showExportDialog by remember(doc.id) { mutableStateOf(false) }
+    var showRenameDialog by remember(doc.id) { mutableStateOf(false) }
     var renameDraft by remember(doc.title) { mutableStateOf(doc.title) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember(doc.id) { mutableStateOf(false) }
 
     val mediaUriString = remember(doc.localMediaPath, doc.sourceUri, hasPlayableMedia) {
         if (!hasPlayableMedia) null
@@ -226,7 +284,7 @@ fun DocumentDetailScreen(
         }
     }
 
-    val exoPlayer = remember(mediaUriString) {
+    val exoPlayer = remember(viewState, mediaUriString) {
         if (mediaUriString == null) null
         else ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.parse(mediaUriString)))
@@ -234,12 +292,10 @@ fun DocumentDetailScreen(
         }
     }
 
-    var isPlaying by remember { mutableStateOf(false) }
-    var playbackPositionMs by rememberSaveable(doc.id) { mutableLongStateOf(0L) }
-    var playbackDurationMs by remember { mutableLongStateOf(doc.durationMs) }
-    var playbackSpeed by rememberSaveable(doc.id) { mutableFloatStateOf(1.0f) }
+    var isPlaying by remember(exoPlayer) { mutableStateOf(false) }
+    var playbackDurationMs by remember(doc.id, doc.durationMs) { mutableLongStateOf(doc.durationMs) }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayer, viewState) {
         val player = exoPlayer ?: return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -253,31 +309,31 @@ fun DocumentDetailScreen(
             }
         }
         player.addListener(listener)
-        if (playbackPositionMs > 0L) {
-            player.seekTo(playbackPositionMs)
+        player.setPlaybackSpeed(viewState.speed)
+        player.playWhenReady = viewState.resumePlayback
+        if (viewState.positionMs > 0L) {
+            player.seekTo(viewState.positionMs)
         }
         onDispose {
+            viewState.positionMs = player.currentPosition.coerceAtLeast(0)
+            viewState.resumePlayback = player.playWhenReady && player.playbackState != Player.STATE_ENDED
             player.removeListener(listener)
             player.release()
         }
     }
 
-    LaunchedEffect(exoPlayer, isPlaying) {
+    LaunchedEffect(exoPlayer, viewState, isPlaying) {
         val player = exoPlayer ?: return@LaunchedEffect
         while (true) {
-            playbackPositionMs = player.currentPosition.coerceAtLeast(0L)
+            viewState.positionMs = player.currentPosition.coerceAtLeast(0L)
             if (player.duration > 0L) playbackDurationMs = player.duration
             delay(if (isPlaying) 120L else 500L)
         }
     }
 
-    val activeCueIndex = remember(cues, playbackPositionMs) {
-        cues.indexOfFirst { playbackPositionMs in it.startMs..it.endMs }
-            .takeIf { it >= 0 }
-            ?: cues.indexOfLast { it.startMs <= playbackPositionMs }
-    }
-
-    val listState = rememberLazyListState()
+    val activeCueIndex = remember(cues, viewState.positionMs) { cueAt(cues, viewState.positionMs) }
+    val listState = androidx.compose.runtime.key(viewState) { rememberLazyListState() }
+    val summaryState = androidx.compose.runtime.key(viewState) { rememberLazyListState() }
     var autoScrollEnabled by rememberSaveable(doc.id) { mutableStateOf(true) }
     var manualSeekCounter by remember { mutableIntStateOf(0) }
 
@@ -301,22 +357,17 @@ fun DocumentDetailScreen(
         }
     }
 
-    val matchingIndices = remember(displayCues, viewState.searchQuery) {
-        if (viewState.searchQuery.isBlank()) emptyList()
-        else {
-            val q = viewState.searchQuery.trim().lowercase()
-            displayCues.mapIndexedNotNull { idx, cue ->
-                if (cue.text.lowercase().contains(q)) idx else null
-            }
-        }
+    val matches = rememberMatches(displayCues, doc.summaryText, viewState)
+    val currentHit = if (matches.isEmpty()) null else matches[viewState.currentMatchCursor % matches.size]
+    var summaryLineTop by remember(currentHit, viewState.searchQuery, viewState.selectedTab) {
+        mutableIntStateOf(0)
     }
-
-    // Scroll to search match when triggered from either compact bar or left controls pane
-    LaunchedEffect(viewState.scrollToMatchTrigger) {
-        if (viewState.scrollToMatchTrigger > 0 && matchingIndices.isNotEmpty()) {
-            val targetIdx = matchingIndices[viewState.currentMatchCursor % matchingIndices.size]
+    LaunchedEffect(currentHit, viewState.searchQuery, viewState.selectedTab, viewState.useProofread,
+        viewState.scrollToMatchTrigger, summaryLineTop) {
+        if (currentHit != null) {
             autoScrollEnabled = false
-            listState.animateScrollToItem(index = targetIdx)
+            if (viewState.selectedTab == ResultTab.SUMMARY) summaryState.scrollToItem(currentHit.item + 1, summaryLineTop)
+            else listState.scrollToItem(currentHit.item)
         }
     }
 
@@ -333,7 +384,8 @@ fun DocumentDetailScreen(
     val hasTranslation = translationMap.isNotEmpty()
     val hasProofread = proofreadMap.isNotEmpty()
     val hasSummary = !doc.summaryText.isNullOrBlank()
-    val showTabStrip = !readerOnlyMode && (hasTranslation || hasSummary || hasProofread)
+    val keyboardVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val showTabStrip = !readerOnlyMode && !keyboardVisible && (hasTranslation || hasSummary || hasProofread)
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -371,11 +423,11 @@ fun DocumentDetailScreen(
                     },
                     actions = {
                         IconButton(onClick = {
-                            showSearch = !showSearch
-                            if (!showSearch) viewState.searchQuery = ""
+                            viewState.showSearch = !(viewState.showSearch || viewState.searchQuery.isNotBlank())
+                            if (!viewState.showSearch) viewState.searchQuery = ""
                         }) {
                             Icon(
-                                if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                if (viewState.showSearch || viewState.searchQuery.isNotBlank()) Icons.Default.Close else Icons.Default.Search,
                                 contentDescription = "Пошук по тексту"
                             )
                         }
@@ -403,11 +455,7 @@ fun DocumentDetailScreen(
                                     leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                                     onClick = {
                                         showMoreMenu = false
-                                        val text = when (viewState.selectedTab) {
-                                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
-                                            else -> TranscriptSegmenter.exportTxt(displayCues)
-                                        }
-                                        clipboard.setText(AnnotatedString(text))
+                                        onOutput(viewState.textFormat(), OutputAction.COPY)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -415,11 +463,7 @@ fun DocumentDetailScreen(
                                     leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                     onClick = {
                                         showMoreMenu = false
-                                        val text = when (viewState.selectedTab) {
-                                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
-                                            else -> TranscriptSegmenter.exportTxt(displayCues)
-                                        }
-                                        onShare(doc.title, text)
+                                        onOutput(viewState.textFormat(), OutputAction.SHARE)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -466,19 +510,19 @@ fun DocumentDetailScreen(
         },
         bottomBar = {
             // Slim docked audio player at the bottom — keeps maximum vertical space for scrolling text!
-            if (exoPlayer != null) {
+            if (!keyboardVisible && exoPlayer != null) {
                 DockedMiniPlayerBar(
                     isPlaying = isPlaying,
-                    positionMs = playbackPositionMs,
+                    positionMs = viewState.positionMs,
                     durationMs = playbackDurationMs.coerceAtLeast(doc.durationMs).coerceAtLeast(1L),
-                    speed = playbackSpeed,
+                    speed = viewState.speed,
                     onTogglePlay = {
                         if (exoPlayer.isPlaying) {
                             exoPlayer.pause()
                         } else {
                             if (exoPlayer.playbackState == Player.STATE_ENDED) {
                                 exoPlayer.seekTo(0L)
-                                playbackPositionMs = 0L
+                                viewState.positionMs = 0L
                             }
                             autoScrollEnabled = true
                             exoPlayer.play()
@@ -486,22 +530,22 @@ fun DocumentDetailScreen(
                     },
                     onSeek = { targetMs ->
                         exoPlayer.seekTo(targetMs)
-                        playbackPositionMs = targetMs
+                        viewState.positionMs = targetMs
                         autoScrollEnabled = true
                         manualSeekCounter++
                     },
                     onCycleSpeed = {
-                        val next = when (playbackSpeed) {
+                        val next = when (viewState.speed) {
                             1.0f -> 1.25f
                             1.25f -> 1.5f
                             1.5f -> 2.0f
                             else -> 1.0f
                         }
-                        playbackSpeed = next
+                        viewState.speed = next
                         exoPlayer.setPlaybackSpeed(next)
                     }
                 )
-            } else {
+            } else if (!keyboardVisible) {
                 Surface(
                     tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -559,25 +603,25 @@ fun DocumentDetailScreen(
                     )
                 }
 
-                if (showSearch) {
+                if (viewState.showSearch || viewState.searchQuery.isNotBlank()) {
                     InlineSearchBar(
                         query = viewState.searchQuery,
-                        matchCount = matchingIndices.size,
+                        matchCount = matches.size,
                         currentCursor = viewState.currentMatchCursor,
                         onQueryChange = {
                             viewState.searchQuery = it
                             viewState.currentMatchCursor = 0
                         },
                         onPrev = {
-                            if (matchingIndices.isNotEmpty()) {
+                            if (matches.isNotEmpty()) {
                                 viewState.currentMatchCursor =
-                                    (viewState.currentMatchCursor - 1 + matchingIndices.size) % matchingIndices.size
+                                    (viewState.currentMatchCursor - 1 + matches.size) % matches.size
                                 viewState.scrollToMatchTrigger++
                             }
                         },
                         onNext = {
-                            if (matchingIndices.isNotEmpty()) {
-                                viewState.currentMatchCursor = (viewState.currentMatchCursor + 1) % matchingIndices.size
+                            if (matches.isNotEmpty()) {
+                                viewState.currentMatchCursor = (viewState.currentMatchCursor + 1) % matches.size
                                 viewState.scrollToMatchTrigger++
                             }
                         },
@@ -593,8 +637,8 @@ fun DocumentDetailScreen(
                         hasSummary = hasSummary,
                         hasProofread = hasProofread,
                         useProofread = viewState.useProofread,
-                        onSelectTab = { viewState.selectedTab = it },
-                        onToggleProofread = { viewState.useProofread = !viewState.useProofread },
+                        onSelectTab = { viewState.select(it) },
+                        onToggleProofread = { viewState.select(ResultTab.ORIGINAL, !viewState.useProofread) },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
@@ -602,29 +646,33 @@ fun DocumentDetailScreen(
 
             // Main scrollable reading area — occupies maximum screen height!
             if (viewState.selectedTab == ResultTab.SUMMARY) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                val lines = remember(doc.summaryText) { doc.summaryText.orEmpty().lines() }
+                LazyColumn(
+                    state = summaryState, modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Конспект",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.semantics { heading() }
-                    )
-                    if (!doc.summaryModel.isNullOrBlank()) {
-                        Text(
-                            text = "Модель: ${doc.summaryModel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    item {
+                        Column {
+                            Text("Конспект", style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { heading() })
+                            doc.summaryModel?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                        }
                     }
-                    Text(
-                        text = doc.summaryText.orEmpty(),
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+                    itemsIndexed(lines) { index, text ->
+                        val selected = currentHit?.takeIf { it.item == index }?.offset
+                        var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                        Text(
+                            highlightQuery(text, viewState.searchQuery, MaterialTheme.colorScheme.secondaryContainer, selected),
+                            style = MaterialTheme.typography.bodyLarge,
+                            onTextLayout = { layout = it }
+                        )
+                        val measured = layout
+                        if (selected != null && measured != null) {
+                            LaunchedEffect(selected, measured) {
+                                summaryLineTop = measured.getLineTop(measured.getLineForOffset(selected)).toInt()
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -635,16 +683,17 @@ fun DocumentDetailScreen(
                 ) {
                     itemsIndexed(displayCues, key = { _, cue -> cue.segmentId }) { index, cue ->
                         val isActive = index == activeCueIndex && exoPlayer != null
-                        val isSearchHit = index in matchingIndices
                         TranscriptCueRow(
                             cue = cue,
                             isActive = isActive,
-                            searchQuery = if (isSearchHit) viewState.searchQuery else "",
+                            searchQuery = viewState.searchQuery,
+                            hitOffset = currentHit?.takeIf { it.item == index }?.offset,
+                            playable = exoPlayer != null,
                             isUntranslatedFallback = viewState.selectedTab == ResultTab.TRANSLATION && !translationMap.containsKey(cue.segmentId),
                             onClick = {
                                 exoPlayer?.let { player ->
                                     player.seekTo(cue.startMs)
-                                    playbackPositionMs = cue.startMs
+                                    viewState.positionMs = cue.startMs
                                     if (!player.isPlaying) player.play()
                                     autoScrollEnabled = true
                                 }
@@ -660,10 +709,11 @@ fun DocumentDetailScreen(
         ExportFormatDialog(
             hasTranslation = hasTranslation,
             hasSummary = hasSummary,
+            hasProofread = hasProofread,
             onDismiss = { showExportDialog = false },
             onExport = { fmt ->
                 showExportDialog = false
-                onExport(fmt)
+                onOutput(fmt, OutputAction.SAVE)
             }
         )
     }
@@ -731,22 +781,20 @@ fun DocumentControlsLeftPane(
     onRename: (String) -> Unit,
     onDeleteLocalMediaOnly: () -> Unit,
     onDeleteDocument: () -> Unit,
-    onExport: (format: String) -> Unit,
-    onShare: (title: String, text: String) -> Unit,
+    onOutput: (format: String, action: OutputAction) -> Unit,
     onRequestGemini: (GeminiOperation) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val clipboard = LocalClipboardManager.current
     val isRunningThisDoc = activeJob.isRunning && activeJob.documentId == doc.id
     val hasTranslation = translationMap.isNotEmpty()
     val hasProofread = proofreadMap.isNotEmpty()
     val hasSummary = !doc.summaryText.isNullOrBlank()
     val isUk = doc.detectedLanguage.equals("uk", ignoreCase = true)
 
-    var showRenameDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember(doc.id) { mutableStateOf(false) }
     var renameDraft by remember(doc.title) { mutableStateOf(doc.title) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember(doc.id) { mutableStateOf(false) }
+    var showExportDialog by remember(doc.id) { mutableStateOf(false) }
 
     val displayCues = remember(cues, translationMap, proofreadMap, viewState.selectedTab, viewState.useProofread) {
         cues.map { cue ->
@@ -759,13 +807,7 @@ fun DocumentControlsLeftPane(
         }
     }
 
-    val matchingCount = remember(displayCues, viewState.searchQuery) {
-        if (viewState.searchQuery.isBlank()) 0
-        else {
-            val q = viewState.searchQuery.trim().lowercase()
-            displayCues.count { it.text.lowercase().contains(q) }
-        }
-    }
+    val matchingCount = rememberMatches(displayCues, doc.summaryText, viewState).size
 
     Scaffold(
         modifier = modifier.imePadding(),
@@ -852,8 +894,8 @@ fun DocumentControlsLeftPane(
                 hasSummary = hasSummary,
                 hasProofread = hasProofread,
                 useProofread = viewState.useProofread,
-                onSelectTab = { viewState.selectedTab = it },
-                onToggleProofread = { viewState.useProofread = !viewState.useProofread }
+                onSelectTab = { viewState.select(it) },
+                onToggleProofread = { viewState.select(ResultTab.ORIGINAL, !viewState.useProofread) }
             )
 
             // Search inside transcript
@@ -929,11 +971,7 @@ fun DocumentControlsLeftPane(
             ) {
                 OutlinedButton(
                     onClick = {
-                        val text = when (viewState.selectedTab) {
-                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
-                            else -> TranscriptSegmenter.exportTxt(displayCues)
-                        }
-                        clipboard.setText(AnnotatedString(text))
+                        onOutput(viewState.textFormat(), OutputAction.COPY)
                     },
                     modifier = Modifier.heightIn(min = 44.dp)
                 ) {
@@ -943,11 +981,7 @@ fun DocumentControlsLeftPane(
                 }
                 OutlinedButton(
                     onClick = {
-                        val text = when (viewState.selectedTab) {
-                            ResultTab.SUMMARY -> doc.summaryText.orEmpty()
-                            else -> TranscriptSegmenter.exportTxt(displayCues)
-                        }
-                        onShare(doc.title, text)
+                        onOutput(viewState.textFormat(), OutputAction.SHARE)
                     },
                     modifier = Modifier.heightIn(min = 44.dp)
                 ) {
@@ -997,10 +1031,11 @@ fun DocumentControlsLeftPane(
         ExportFormatDialog(
             hasTranslation = hasTranslation,
             hasSummary = hasSummary,
+            hasProofread = hasProofread,
             onDismiss = { showExportDialog = false },
             onExport = { fmt ->
                 showExportDialog = false
-                onExport(fmt)
+                onOutput(fmt, OutputAction.SAVE)
             }
         )
     }
@@ -1091,6 +1126,7 @@ private fun GeminiActionsDropdown(
 private fun ExportFormatDialog(
     hasTranslation: Boolean,
     hasSummary: Boolean,
+    hasProofread: Boolean,
     onDismiss: () -> Unit,
     onExport: (String) -> Unit
 ) {
@@ -1098,7 +1134,7 @@ private fun ExportFormatDialog(
         onDismissRequest = onDismiss,
         title = { Text("Експорт у файл (UTF-8)") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { onExport("txt") }, modifier = Modifier.fillMaxWidth()) {
                     Text("Оригінал TXT (.txt)")
                 }
@@ -1115,6 +1151,15 @@ private fun ExportFormatDialog(
                     }
                     TextButton(onClick = { onExport("uk.srt") }, modifier = Modifier.fillMaxWidth()) {
                         Text("Переклад субтитри (.uk.srt)")
+                    }
+                }
+                if (hasProofread) {
+                    HorizontalDivider()
+                    TextButton(onClick = { onExport("proofread.txt") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Виправлений текст TXT")
+                    }
+                    TextButton(onClick = { onExport("proofread.srt") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Виправлені субтитри SRT")
                     }
                 }
                 if (hasSummary) {
@@ -1148,26 +1193,41 @@ private fun CompactModeSegmentedBar(
         if (hasTranslation) add(ResultTab.TRANSLATION to "Переклад")
         if (hasSummary) add(ResultTab.SUMMARY to "Конспект")
     }
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
-            tabs.forEachIndexed { idx, (tab, label) ->
-                SegmentedButton(
-                    selected = selectedTab == tab,
-                    onClick = { onSelectTab(tab) },
-                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
-                    label = { Text(label, maxLines = 1, softWrap = false) }
-                )
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (LocalDensity.current.fontScale > 1.2f) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { expanded = true }) {
+                    Text(tabs.firstOrNull { it.first == selectedTab }?.second ?: "Оригінал")
+                    Text(" ▾")
+                }
+                DropdownMenu(expanded, { expanded = false }) {
+                    tabs.forEach { (tab, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                            expanded = false
+                            onSelectTab(tab)
+                        })
+                    }
+                }
+            }
+        } else {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                tabs.forEachIndexed { idx, (tab, label) ->
+                    SegmentedButton(
+                        selected = selectedTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
+                        icon = {},
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
             }
         }
         if (hasProofread && selectedTab == ResultTab.ORIGINAL) {
             FilterChip(
                 selected = useProofread,
                 onClick = onToggleProofread,
-                label = { Text("Пункт.", maxLines = 1, softWrap = false) }
+                label = { Text("Виправлений текст") }
             )
         }
     }
@@ -1298,51 +1358,40 @@ private fun DockedMiniPlayerBar(
     onCycleSpeed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var dragging by remember { mutableStateOf<Long?>(null) }
+    val shown = dragging ?: positionMs
+    val large = LocalDensity.current.fontScale > 1.2f
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 4.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val slider = @Composable { mod: Modifier ->
+                Slider(
+                    value = shown.toFloat().coerceIn(0f, durationMs.toFloat()),
+                    onValueChange = { dragging = it.toLong() },
+                    onValueChangeFinished = {
+                        dragging?.let(onSeek)
+                        dragging = null
+                    },
+                    valueRange = 0f..durationMs.toFloat(), modifier = mod
+                )
+            }
+            if (large) slider(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Пауза" else "Відтворити"
-                    )
+                IconButton(onClick = onTogglePlay) {
+                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Пауза" else "Відтворити")
                 }
-                Text(
-                    text = TranscriptSegmenter.formatDisplayTime(positionMs),
-                    style = TabularTimestampStyle
-                )
-                Slider(
-                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                    onValueChange = { onSeek(it.toLong()) },
-                    valueRange = 0f..durationMs.toFloat(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp)
-                )
-                Text(
-                    text = TranscriptSegmenter.formatDisplayTime(durationMs),
-                    style = TabularTimestampStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = onCycleSpeed,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text(
-                        text = if (speed == 1.0f) "1x" else "${speed}x",
-                        style = TabularTimestampStyle
-                    )
+                Text(TranscriptSegmenter.formatDisplayTime(shown), style = TabularTimestampStyle)
+                if (large) Spacer(Modifier.weight(1f)) else slider(Modifier.weight(1f))
+                if (!large) Text(TranscriptSegmenter.formatDisplayTime(durationMs), style = TabularTimestampStyle)
+                TextButton(onClick = onCycleSpeed, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(if (speed == 1.0f) "1x" else "${speed}x", style = TabularTimestampStyle)
                 }
             }
         }
@@ -1429,6 +1478,14 @@ private fun ExecutionScreen(
                         Text("До історії", maxLines = 1, softWrap = false)
                     }
                 }
+            } else if (docStatus == DocumentStatus.RECORDED) {
+                Text(if (activeJob.isRunning) "Дочекайтеся завершення поточного завдання."
+                    else "Запис збережено. Можна розпочати розпізнавання.")
+                Button(onClick = { onRetry(null) }, enabled = !activeJob.isRunning) { Text("Розпізнати") }
+                OutlinedButton(onClick = onBack) { Text("До історії") }
+            } else if (docStatus == DocumentStatus.PREPARING) {
+                Text(doc.stageMessage ?: "У черзі", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(onClick = onBack) { Text("До історії") }
             } else if (docStatus == DocumentStatus.NEEDS_MANUAL_LANGUAGE) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -1566,6 +1623,8 @@ private fun TranscriptCueRow(
     cue: TranscriptCue,
     isActive: Boolean,
     searchQuery: String,
+    hitOffset: Int?,
+    playable: Boolean,
     isUntranslatedFallback: Boolean,
     onClick: () -> Unit
 ) {
@@ -1586,7 +1645,7 @@ private fun TranscriptCueRow(
         border = border,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .then(if (playable) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         Row(
             modifier = Modifier
@@ -1603,7 +1662,7 @@ private fun TranscriptCueRow(
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = highlightQuery(cue.text, searchQuery, MaterialTheme.colorScheme.secondaryContainer),
+                    text = highlightQuery(cue.text, searchQuery, MaterialTheme.colorScheme.secondaryContainer, hitOffset),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1623,22 +1682,22 @@ private fun TranscriptCueRow(
 private fun highlightQuery(
     text: String,
     query: String,
-    highlightBg: androidx.compose.ui.graphics.Color
+    highlightBg: androidx.compose.ui.graphics.Color,
+    hitOffset: Int?
 ): AnnotatedString {
     val q = query.trim()
     if (q.isEmpty()) return AnnotatedString(text)
-    val lower = text.lowercase()
-    val lowerQ = q.lowercase()
+    val activeBg = MaterialTheme.colorScheme.tertiaryContainer
     return buildAnnotatedString {
         var start = 0
         while (start < text.length) {
-            val found = lower.indexOf(lowerQ, start)
+            val found = text.indexOf(q, start, ignoreCase = true)
             if (found < 0) {
                 append(text.substring(start))
                 break
             }
             append(text.substring(start, found))
-            withStyle(SpanStyle(background = highlightBg, fontWeight = FontWeight.Bold)) {
+            withStyle(SpanStyle(background = if (found == hitOffset) activeBg else highlightBg, fontWeight = FontWeight.Bold)) {
                 append(text.substring(found, found + q.length))
             }
             start = found + q.length

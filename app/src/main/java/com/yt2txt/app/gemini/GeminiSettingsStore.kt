@@ -26,7 +26,6 @@ class GeminiSettingsStore(context: Context) {
         private const val KEY_API_KEY_ENC = "enc_api_key"
         private const val KEY_MODEL_CACHE = "cached_models_json"
         private const val KEY_SELECTED_MODEL = "selected_model_name"
-        private const val KEY_LAYOUT_MODE = "ui_layout_mode"
         private const val KEY_THEME_MODE = "ui_theme_mode"
         private const val KEY_YTDLP_CHANNEL = "ytdlp_update_channel"
         private const val KEY_DATA_CONSENT_ACCEPTED = "gemini_data_consent_accepted"
@@ -113,11 +112,6 @@ class GeminiSettingsStore(context: Context) {
             .remove(KEY_DATA_CONSENT_ACCEPTED)
             .remove(KEY_FREE_TIER_CONFIRMED)
             .apply()
-    }
-
-    fun getLayoutMode(): String = prefs.getString(KEY_LAYOUT_MODE, "AUTO") ?: "AUTO"
-    fun setLayoutMode(mode: String) {
-        prefs.edit().putString(KEY_LAYOUT_MODE, mode).apply()
     }
 
     fun getThemeMode(): String = prefs.getString(KEY_THEME_MODE, "SYSTEM") ?: "SYSTEM"

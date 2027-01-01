@@ -171,7 +171,7 @@ object TranscriptSegmenter {
         val minutes = (safe % 3_600_000L) / 60_000L
         val seconds = (safe % 60_000L) / 1000L
         val millis = safe % 1000L
-        return "%02d:%02d:%02d,%03d".format(hours, minutes, seconds, millis)
+        return "%02d:%02d:%02d,%03d".format(java.util.Locale.ROOT, hours, minutes, seconds, millis)
     }
 
     fun formatDisplayTime(ms: Long): String {

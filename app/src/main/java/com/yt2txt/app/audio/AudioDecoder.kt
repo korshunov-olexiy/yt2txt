@@ -66,6 +66,12 @@ class AudioDecoder(private val context: Context) {
         }
 
         val input = openStream() ?: throw AudioDecodeException("Не вдалося відкрити файл аудіо.")
+        return decodeWavStream(input, outputPcmFile, onProgress)
+    }
+
+    internal suspend fun decodeWavStream(
+        input: InputStream, outputPcmFile: File, onProgress: (Float?) -> Unit = {}
+    ): DecodedAudioInfo? {
         input.use { stream ->
             val header = ByteArray(12)
             if (readFully(stream, header, 12) < 12) return null
@@ -83,7 +89,8 @@ class AudioDecoder(private val context: Context) {
                 val size = ByteBuffer.wrap(chunkHeader, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
                 when (id) {
                     "fmt " -> {
-                        val fmtBytes = ByteArray(size.toInt().coerceIn(16, 4096))
+                        if (size < 16) throw AudioDecodeException("Пошкоджений заголовок WAV.")
+                        val fmtBytes = ByteArray(16)
                         if (readFully(stream, fmtBytes, fmtBytes.size) < 16) return null
                         val bb = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
                         audioFormat = bb.short.toInt() and 0xFFFF
@@ -92,7 +99,7 @@ class AudioDecoder(private val context: Context) {
                         bb.int // byteRate
                         bb.short // blockAlign
                         bitsPerSample = bb.short.toInt() and 0xFFFF
-                        val skipRest = size - fmtBytes.size
+                        val skipRest = size - fmtBytes.size + size % 2
                         if (skipRest > 0) skipFully(stream, skipRest)
                     }
                     "data" -> {
@@ -112,6 +119,10 @@ class AudioDecoder(private val context: Context) {
             if (audioFormat == 1 && bitsPerSample != 16) return null
             if (audioFormat == 3 && bitsPerSample != 32) return null
 
+            val frameBytes = channels * (bitsPerSample / 8)
+            if (frameBytes > 65536 || dataSize % frameBytes != 0L) {
+                throw AudioDecodeException("Неповний PCM-кадр WAV.")
+            }
             val resampler = StreamingMonoResampler(sampleRate, channels, 16_000)
             var totalOutSamples = 0L
             var bytesReadTotal = 0L
@@ -122,14 +133,12 @@ class AudioDecoder(private val context: Context) {
                 var remaining = dataSize
                 while (remaining > 0) {
                     currentCoroutineContext().ensureActive()
-                    val frameBytes = channels * (bitsPerSample / 8)
                     val maxRead = (readBuf.size / frameBytes) * frameBytes
                     val toRead = minOf(remaining, maxRead.toLong()).toInt()
-                    val got = stream.read(readBuf, 0, toRead)
-                    if (got <= 0) break
-                    val alignedGot = (got / frameBytes) * frameBytes
-                    remaining -= got
-                    bytesReadTotal += got
+                    val alignedGot = readFully(stream, readBuf, toRead)
+                    if (alignedGot != toRead) throw AudioDecodeException("Неочікуваний кінець WAV-файлу.")
+                    remaining -= alignedGot
+                    bytesReadTotal += alignedGot
 
                     if (audioFormat == 1) {
                         val shortCount = alignedGot / 2

@@ -19,16 +19,29 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
-import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import android.content.ClipData
+import android.content.Context
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import com.yt2txt.app.service.RecordingPhase
+import com.yt2txt.app.service.AudioRecordingService
+import com.yt2txt.app.data.DocumentSnapshot
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,7 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import com.yt2txt.app.ui.DetailDestination
-import com.yt2txt.app.ui.ExportPayload
+import com.yt2txt.app.ui.ExportFile
 import com.yt2txt.app.ui.MainViewModel
 import com.yt2txt.app.ui.UiEvent
 import com.yt2txt.app.ui.screens.AboutScreen
@@ -62,15 +75,22 @@ import com.yt2txt.app.ui.screens.rememberDocumentViewState
 import com.yt2txt.app.ui.theme.Yt2TxtTheme
 import kotlinx.coroutines.flow.map
 
+internal fun leftPaneWidth(
+    available: Dp, fontScale: Float, hingeLeft: Dp? = null, gap: Dp = 1.dp
+): Dp? {
+    val minimum = 320.dp * fontScale.coerceIn(1f, 1.4f)
+    val left = hingeLeft ?: (available * 0.38f).coerceAtLeast(minimum)
+    return left.takeIf { it >= minimum && available - it - gap >= minimum }
+}
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
-    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         val windowInfoFlow = WindowInfoTracker.getOrCreate(this)
             .windowLayoutInfo(this)
@@ -79,14 +99,12 @@ class MainActivity : ComponentActivity() {
             }
 
         setContent {
-            val windowSizeClass = calculateWindowSizeClass(this)
             val foldingFeature by windowInfoFlow.collectAsStateWithLifecycle(initialValue = null)
             val themePref by viewModel.themePreference.collectAsStateWithLifecycle()
 
             Yt2TxtTheme(themePreference = themePref) {
                 Yt2TxtAppRoot(
                     viewModel = viewModel,
-                    widthSizeClass = windowSizeClass.widthSizeClass,
                     foldingFeature = foldingFeature
                 )
             }
@@ -100,8 +118,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == AudioRecordingService.ACTION_OPEN) {
+            viewModel.openPrepareVoice()
+            return
+        }
         if (intent == null || intent.action != Intent.ACTION_SEND) return
-        val mime = intent.type.orEmpty()
         val extraText = intent.getStringExtra(Intent.EXTRA_TEXT)
         val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -109,15 +130,32 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
-        val key = "${intent.action}|$mime|${streamUri?.toString()}|${extraText?.hashCode()}"
-        viewModel.handleIncomingShare(intentKey = key, uri = streamUri, sharedText = extraText)
+        viewModel.handleIncomingShare(uri = streamUri, sharedText = extraText)
     }
+}
+
+private class CreateExport : ActivityResultContract<ExportFile, Uri?>() {
+    override fun createIntent(context: Context, input: ExportFile): Intent =
+        ActivityResultContracts.CreateDocument(input.mimeType).createIntent(context, input.suggestedFileName)
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+        intent?.data?.takeIf { resultCode == android.app.Activity.RESULT_OK }
+}
+
+@Composable
+private fun ConfirmAction(title: String, message: String, action: String, onResult: (Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onResult(false) },
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = { TextButton(onClick = { onResult(true) }) { Text(action) } },
+        dismissButton = { TextButton(onClick = { onResult(false) }) { Text("Скасувати") } }
+    )
 }
 
 @Composable
 private fun Yt2TxtAppRoot(
     viewModel: MainViewModel,
-    widthSizeClass: WindowWidthSizeClass,
     foldingFeature: FoldingFeature?
 ) {
     val context = LocalContext.current
@@ -126,10 +164,11 @@ private fun Yt2TxtAppRoot(
     val documents by viewModel.documents.collectAsStateWithLifecycle()
     val destination by viewModel.destination.collectAsStateWithLifecycle()
     val selectedDocId by viewModel.selectedDocumentId.collectAsStateWithLifecycle()
-    val selectedDoc by viewModel.selectedDocument.collectAsStateWithLifecycle()
-    val selectedCues by viewModel.selectedCues.collectAsStateWithLifecycle()
-    val translationMap by viewModel.selectedTranslationMap.collectAsStateWithLifecycle()
-    val proofreadMap by viewModel.selectedProofreadMap.collectAsStateWithLifecycle()
+    val current by viewModel.snapshot.collectAsStateWithLifecycle()
+    val snapshot = current?.takeIf { it.document.id == selectedDocId }
+    val selectedDoc = snapshot?.document
+    val partial by viewModel.partial.collectAsStateWithLifecycle()
+    var removeMedia by remember { mutableStateOf<com.yt2txt.app.data.db.TranscriptDocumentEntity?>(null) }
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val activeJob by viewModel.activeJob.collectAsStateWithLifecycle()
     val recordingState by viewModel.recordingState.collectAsStateWithLifecycle()
@@ -141,7 +180,6 @@ private fun Yt2TxtAppRoot(
     val pendingConsent by viewModel.pendingGeminiConsent.collectAsStateWithLifecycle()
     val themePref by viewModel.themePreference.collectAsStateWithLifecycle()
 
-    var pendingExport by remember { mutableStateOf<ExportPayload?>(null) }
     var micDeniedMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var hasMicPermission by remember {
         mutableStateOf(
@@ -157,15 +195,7 @@ private fun Yt2TxtAppRoot(
         }
     }
 
-    val createDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
-    ) { uri ->
-        val payload = pendingExport
-        pendingExport = null
-        if (uri != null && payload != null) {
-            viewModel.writeExportToUri(uri, payload.content)
-        }
-    }
+    val createDocLauncher = rememberLauncherForActivityResult(remember { CreateExport() }, viewModel::finishExport)
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -191,16 +221,25 @@ private fun Yt2TxtAppRoot(
     LaunchedEffect(Unit) {
         viewModel.events.collect { ev ->
             when (ev) {
-                is UiEvent.ShowSnackbar -> snackbarHostState.showSnackbar(ev.message)
+                is UiEvent.ShowSnackbar -> launch { snackbarHostState.showSnackbar(ev.message) }
                 is UiEvent.RequestExportFile -> {
-                    pendingExport = ev.payload
-                    createDocLauncher.launch(ev.payload.suggestedFileName)
+                    try {
+                        createDocLauncher.launch(ev.file)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        viewModel.finishExport(null)
+                        launch { snackbarHostState.showSnackbar("Немає програми для збереження файлу.") }
+                    }
                 }
                 is UiEvent.SharePlainText -> {
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_SUBJECT, ev.subject)
-                        putExtra(Intent.EXTRA_TEXT, ev.text)
+                        if (ev.stream == null) putExtra(Intent.EXTRA_TEXT, ev.text)
+                        else {
+                            putExtra(Intent.EXTRA_STREAM, ev.stream)
+                            clipData = ClipData.newUri(context.contentResolver, ev.subject, ev.stream)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
                     }
                     context.startActivity(Intent.createChooser(shareIntent, "Поділитися розшифровкою"))
                 }
@@ -208,25 +247,11 @@ private fun Yt2TxtAppRoot(
         }
     }
 
-    // Automatic adaptive dual-pane detection based on screen width / foldable hinge
-    val useDualPane = widthSizeClass == WindowWidthSizeClass.Expanded ||
-        widthSizeClass == WindowWidthSizeClass.Medium ||
-        (foldingFeature != null && foldingFeature.orientation == FoldingFeature.Orientation.VERTICAL)
+    val documentViewState = rememberDocumentViewState(selectedDocId, selectedDoc?.textVersion)
+    val recordingActive = recordingState.phase == RecordingPhase.RECORDING || recordingState.phase == RecordingPhase.PAUSED
+    val openFilePicker = { openDocLauncher.launch(arrayOf("audio/*", "video/*")) }
 
-    val documentViewState = rememberDocumentViewState(selectedDocId)
-    // On unfolded Pixel Fold, when viewing a ready transcript, left pane shows document controls
-    // so right pane is 100% clean scrollable text + audio player; user can switch back to Записи anytime.
-    var showLeftControlsForDoc by rememberSaveable(selectedDocId) { mutableStateOf(true) }
-    val showingDocumentReaderSplit = useDualPane &&
-        destination == DetailDestination.DOCUMENT &&
-        selectedDoc != null &&
-        selectedCues.isNotEmpty()
-
-    val openFilePicker = {
-        openDocLauncher.launch(arrayOf("audio/*", "video/*"))
-    }
-
-    if (!useDualPane && destination != DetailDestination.EMPTY) {
+    if (destination != DetailDestination.EMPTY) {
         BackHandler {
             when (destination) {
                 DetailDestination.SETTINGS_GEMINI -> viewModel.closeGeminiSettings()
@@ -237,152 +262,98 @@ private fun Yt2TxtAppRoot(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { outerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(outerPadding)
+    ) { padding ->
+        BoxWithConstraints(
+            Modifier.fillMaxSize().padding(padding).windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            if (useDualPane) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    if (showingDocumentReaderSplit && showLeftControlsForDoc) {
-                        DocumentControlsLeftPane(
-                            doc = selectedDoc!!,
-                            cues = selectedCues,
-                            translationMap = translationMap,
-                            proofreadMap = proofreadMap,
-                            activeJob = activeJob,
-                            viewState = documentViewState,
-                            onShowRecordingsList = { showLeftControlsForDoc = false },
-                            onOpenSettings = { viewModel.openGeminiSettings(selectedDoc!!.id) },
-                            onCancelJob = viewModel::cancelActiveJob,
-                            onDismissError = { viewModel.clearDocumentError(selectedDoc!!.id) },
-                            onRename = { newName -> viewModel.renameDocument(selectedDoc!!.id, newName) },
-                            onDeleteLocalMediaOnly = { viewModel.deleteLocalMediaOnly(selectedDoc!!.id) },
-                            onDeleteDocument = { viewModel.deleteDocument(selectedDoc!!.id) },
-                            onExport = { fmt -> viewModel.exportDocument(selectedDoc!!, selectedCues, translationMap, fmt) },
-                            onShare = viewModel::shareText,
-                            onRequestGemini = { op -> viewModel.requestGeminiAction(selectedDoc!!, op) },
-                            modifier = Modifier
-                                .weight(0.38f)
-                                .fillMaxHeight()
-                        )
-                    } else {
-                        HomeListPane(
-                            documents = documents,
-                            selectedDocumentId = selectedDocId,
-                            searchQuery = searchQuery,
-                            activeJob = activeJob,
-                            isDualPaneActive = true,
-                            onSearchChange = viewModel::setSearchQuery,
-                            onOpenSettings = { viewModel.openGeminiSettings(null) },
-                            onOpenAbout = viewModel::openAbout,
-                            onSelectDocument = { id ->
-                                showLeftControlsForDoc = true
-                                viewModel.openDocument(id)
-                            },
-                            onDeleteDocument = viewModel::deleteDocument,
-                            onDeleteDocuments = viewModel::deleteDocuments,
-                            onRecordVoice = viewModel::openPrepareVoice,
-                            onOpenFile = openFilePicker,
-                            onPasteUrl = { viewModel.openPrepareUrl() },
-                            modifier = Modifier
-                                .weight(0.38f)
-                                .fillMaxHeight()
-                        )
-                    }
-                    VerticalDivider()
-                    Box(
-                        modifier = Modifier
-                            .weight(0.62f)
-                            .fillMaxHeight()
-                    ) {
+            val density = LocalDensity.current
+            val hinge = foldingFeature?.takeIf { it.orientation == FoldingFeature.Orientation.VERTICAL }
+            val inset = WindowInsets.safeDrawing.getLeft(density, LocalLayoutDirection.current)
+            val hingeLeft = hinge?.let { with(density) { (it.bounds.left - inset).toDp() } }
+            val gap = hinge?.let { with(density) { it.bounds.width().toDp().coerceAtLeast(1.dp) } } ?: 1.dp
+            val left = leftPaneWidth(maxWidth, density.fontScale, hingeLeft, gap)
+            val dual = left != null
+            val controls = dual && destination == DetailDestination.DOCUMENT &&
+                snapshot != null && snapshot.cues.isNotEmpty()
+
+            // Keep one stable composition slot for the player and the reader across folds.
+            Row(Modifier.fillMaxSize()) {
+                if (controls) {
+                    val doc = snapshot.document
+                    DocumentControlsLeftPane(
+                        doc = doc, cues = snapshot.cues, translationMap = snapshot.translation,
+                        proofreadMap = snapshot.proofread, activeJob = activeJob,
+                        viewState = documentViewState, onShowRecordingsList = viewModel::openHome,
+                        onOpenSettings = { viewModel.openGeminiSettings(doc.id) },
+                        onCancelJob = viewModel::cancelActiveJob,
+                        onDismissError = { viewModel.clearDocumentError(doc.id) },
+                        onRename = { viewModel.renameDocument(doc.id, it) },
+                        onDeleteLocalMediaOnly = { removeMedia = doc },
+                        onDeleteDocument = { viewModel.deleteDocument(doc.id) },
+                        onOutput = { format, action -> viewModel.requestOutput(snapshot, format, action) },
+                        onRequestGemini = { viewModel.requestGeminiAction(doc, it) },
+                        modifier = Modifier.width(checkNotNull(left)).fillMaxHeight()
+                    )
+                } else if (dual || destination == DetailDestination.EMPTY) {
+                    HomeListPane(
+                        documents = documents, selectedDocumentId = selectedDocId,
+                        searchQuery = searchQuery, activeJob = activeJob, recordingActive = recordingActive,
+                        isDualPaneActive = dual, onSearchChange = viewModel::setSearchQuery,
+                        onOpenSettings = { viewModel.openGeminiSettings(null) },
+                        onOpenAbout = viewModel::openAbout, onSelectDocument = viewModel::openDocument,
+                        onDeleteDocument = viewModel::deleteDocument, onDeleteDocuments = viewModel::deleteDocuments,
+                        onRecordVoice = viewModel::openPrepareVoice, onOpenFile = openFilePicker,
+                        onPasteUrl = { viewModel.openPrepareUrl() },
+                        modifier = if (dual) Modifier.width(checkNotNull(left)).fillMaxHeight() else Modifier.fillMaxSize()
+                    )
+                }
+                if (dual) {
+                    if (gap > 1.dp) Spacer(Modifier.width(gap)) else VerticalDivider()
+                }
+                if (dual || destination != DetailDestination.EMPTY) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
                         DetailPaneRouter(
-                            destination = destination,
-                            showBackButton = false,
-                            readerOnlyMode = showingDocumentReaderSplit,
-                            documentViewState = documentViewState,
-                            viewModel = viewModel,
-                            selectedDoc = selectedDoc,
-                            selectedCues = selectedCues,
-                            translationMap = translationMap,
-                            proofreadMap = proofreadMap,
-                            activeJob = activeJob,
-                            recordingState = recordingState,
-                            voiceLang = voiceLang,
-                            prepareFile = prepareFile,
-                            prepareUrl = prepareUrl,
-                            geminiSettings = geminiSettings,
-                            ytDlpState = ytDlpState,
-                            themePref = themePref,
-                            hasMicPermission = hasMicPermission,
+                            destination = destination, showBackButton = true, readerOnlyMode = controls,
+                            documentViewState = documentViewState, viewModel = viewModel, snapshot = snapshot,
+                            onRemoveMedia = { removeMedia = selectedDoc },
+                            activeJob = activeJob, recordingState = recordingState, voiceLang = voiceLang,
+                            prepareFile = prepareFile, prepareUrl = prepareUrl, geminiSettings = geminiSettings,
+                            ytDlpState = ytDlpState, themePref = themePref, hasMicPermission = hasMicPermission,
                             micDeniedMessage = micDeniedMessage,
                             onRequestMicAndStart = {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
                                     hasMicPermission = true
                                     viewModel.startVoiceRecording()
-                                } else {
-                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
+                                } else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             },
                             onOpenFilePicker = openFilePicker
                         )
                     }
                 }
-            } else {
-                if (destination == DetailDestination.EMPTY) {
-                    HomeListPane(
-                        documents = documents,
-                        selectedDocumentId = selectedDocId,
-                        searchQuery = searchQuery,
-                        activeJob = activeJob,
-                        isDualPaneActive = false,
-                        onSearchChange = viewModel::setSearchQuery,
-                        onOpenSettings = { viewModel.openGeminiSettings(null) },
-                        onOpenAbout = viewModel::openAbout,
-                        onSelectDocument = viewModel::openDocument,
-                        onDeleteDocument = viewModel::deleteDocument,
-                        onDeleteDocuments = viewModel::deleteDocuments,
-                        onRecordVoice = viewModel::openPrepareVoice,
-                        onOpenFile = openFilePicker,
-                        onPasteUrl = { viewModel.openPrepareUrl() },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    DetailPaneRouter(
-                        destination = destination,
-                        showBackButton = true,
-                        readerOnlyMode = false,
-                        documentViewState = documentViewState,
-                        viewModel = viewModel,
-                        selectedDoc = selectedDoc,
-                        selectedCues = selectedCues,
-                        translationMap = translationMap,
-                        proofreadMap = proofreadMap,
-                        activeJob = activeJob,
-                        recordingState = recordingState,
-                        voiceLang = voiceLang,
-                        prepareFile = prepareFile,
-                        prepareUrl = prepareUrl,
-                        geminiSettings = geminiSettings,
-                        ytDlpState = ytDlpState,
-                        themePref = themePref,
-                        hasMicPermission = hasMicPermission,
-                        micDeniedMessage = micDeniedMessage,
-                        onRequestMicAndStart = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                hasMicPermission = true
-                                viewModel.startVoiceRecording()
-                            } else {
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        onOpenFilePicker = openFilePicker
-                    )
-                }
             }
         }
+    }
+
+    removeMedia?.let { doc ->
+        val warning = if (doc.sourceType == "MICROPHONE") {
+            "Це може бути єдина копія голосового запису. Відновити звук буде неможливо. Текст залишиться."
+        } else "Аудіо зникне з цього запису. Розшифровка залишиться доступною."
+        ConfirmAction("Видалити аудіо «${doc.title}»?", warning, "Видалити") { confirmed ->
+            removeMedia = null
+            if (confirmed) viewModel.deleteLocalMediaOnly(doc.id)
+        }
+    }
+    partial?.let { request ->
+        val name = if (request.format.startsWith("uk.")) "Переклад" else "Виправлення"
+        ConfirmAction(
+            "$name ще не завершено",
+            "Готово фраз: ${request.replacements?.size} із ${request.data.cues.size}. Решту буде вставлено мовою оригіналу без змін.",
+            "Продовжити", viewModel::resolvePartial
+        )
     }
 
     pendingConsent?.let { consent ->
@@ -403,10 +374,8 @@ private fun DetailPaneRouter(
     readerOnlyMode: Boolean,
     documentViewState: DocumentViewState,
     viewModel: MainViewModel,
-    selectedDoc: com.yt2txt.app.data.db.TranscriptDocumentEntity?,
-    selectedCues: List<com.yt2txt.app.asr.TranscriptCue>,
-    translationMap: Map<Int, String>,
-    proofreadMap: Map<Int, String>,
+    snapshot: DocumentSnapshot?,
+    onRemoveMedia: () -> Unit,
     activeJob: com.yt2txt.app.worker.ActiveJobUiState,
     recordingState: com.yt2txt.app.service.RecordingState,
     voiceLang: String,
@@ -472,19 +441,19 @@ private fun DetailPaneRouter(
             )
         }
         DetailDestination.DOCUMENT -> {
-            val doc = selectedDoc
-            if (doc == null) {
+            if (snapshot == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Завантаження документа…")
                 }
             } else {
+                val doc = snapshot.document
                 DocumentDetailScreen(
                     doc = doc,
-                    cues = selectedCues,
-                    translationMap = translationMap,
-                    proofreadMap = proofreadMap,
+                    cues = snapshot.cues,
+                    translationMap = snapshot.translation,
+                    proofreadMap = snapshot.proofread,
                     activeJob = activeJob,
-                    hasPlayableMedia = viewModel.isPlayableMediaAvailable(doc),
+                    hasPlayableMedia = snapshot.playable,
                     showBackButton = showBackButton,
                     readerOnlyMode = readerOnlyMode,
                     viewState = documentViewState,
@@ -494,10 +463,9 @@ private fun DetailPaneRouter(
                     onRetryWithUrl = { newUrl -> viewModel.retryDocumentWithUrl(doc.id, newUrl) },
                     onDismissError = { viewModel.clearDocumentError(doc.id) },
                     onRename = { newName -> viewModel.renameDocument(doc.id, newName) },
-                    onDeleteLocalMediaOnly = { viewModel.deleteLocalMediaOnly(doc.id) },
+                    onDeleteLocalMediaOnly = onRemoveMedia,
                     onDeleteDocument = { viewModel.deleteDocument(doc.id) },
-                    onExport = { fmt -> viewModel.exportDocument(doc, selectedCues, translationMap, fmt) },
-                    onShare = viewModel::shareText,
+                    onOutput = { format, action -> viewModel.requestOutput(snapshot, format, action) },
                     onRequestGemini = { op -> viewModel.requestGeminiAction(doc, op) }
                 )
             }
@@ -514,6 +482,7 @@ private fun DetailPaneRouter(
                 onKeyInputChange = viewModel::updateGeminiKeyInput,
                 onVerifyAndRefresh = viewModel::verifyKeyAndRefreshModels,
                 onDeleteKey = viewModel::deleteGeminiKey,
+                onCancelKeyEdit = viewModel::cancelKeyEdit,
                 onModelSearchChange = viewModel::updateGeminiModelSearch,
                 onSelectModel = viewModel::selectGeminiModel,
                 onDataConsentChange = viewModel::setDataConsentAccepted,

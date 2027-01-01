@@ -6,6 +6,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -141,7 +145,7 @@ class UrlDownloadManager(
         startUrl: String,
         destFile: File,
         onProgress: (Float?) -> Unit
-    ): String? {
+    ): String? = coroutineScope {
         var currentUrl = startUrl
         var redirects = 0
 
@@ -166,6 +170,15 @@ class UrlDownloadManager(
                 .build()
 
             val call = noRedirectClient.newCall(request)
+            // A blocking read needs an independent cancellation path even after headers arrive.
+            val owner = currentCoroutineContext()[kotlinx.coroutines.Job]!!
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (owner.isCancelled) call.cancel()
+                }
+            }
             try {
                 call.execute().use { response ->
                     if (response.code in 300..399) {
@@ -254,7 +267,7 @@ class UrlDownloadManager(
                             "Отримано HTML-сторінку замість прямого аудіофайлу."
                         )
                     }
-                    return contentType
+                    return@coroutineScope contentType
                 }
             } catch (ce: CancellationException) {
                 call.cancel()
@@ -268,12 +281,16 @@ class UrlDownloadManager(
                 throw e
             } catch (e: Exception) {
                 destFile.delete()
+                currentCoroutineContext().ensureActive()
                 throw MediaDownloadException(
                     "Помилка завантаження: ${e.message ?: e.javaClass.simpleName}.",
                     e
                 )
+            } finally {
+                watcher.cancel()
             }
         }
+        throw MediaDownloadException("Забагато перенаправлень.")
     }
 
     private fun isDisallowedContentType(mime: String): Boolean {

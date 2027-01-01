@@ -421,6 +421,86 @@ class GeminiClientAndProcessorTest {
         }
     }
 
+    private fun request(op: GeminiOperation, texts: List<String>) = GeminiRunRequest(
+        "doc", 1, "en", op, GeminiModelInfo("models/gemini-3.8-flash", "gemini-3.8-flash", "Flash", "", 200000, 8192),
+        texts.mapIndexed { i, text -> TranscriptCue(i + 1, i * 1000L, i * 1000L + 800, text) }, true, true
+    )
+
+    private fun testProcessor(server: MockWebServer, store: GeminiProgressStore) = GeminiProcessor(
+        GeminiApiClient(baseUrl = server.url("").toString().trimEnd('/')),
+        GeminiFreeTierCatalog.parse(testCatalogJson) { LocalDate.of(2026, 12, 30) }, store, sleepFn = {}
+    )
+
+    @Test
+    fun summaryIncludesTailAndResumesOnlyIncompletePart() = runTest {
+        MockWebServer().use { server ->
+            val store = InMemoryGeminiStore()
+            val proc = testProcessor(server, store)
+            val input = request(GeminiOperation.SUMMARY, listOf("x".repeat(120000), "Остання фраза"))
+            server.enqueue(geminiJsonResponse("Перша частина"))
+            server.enqueue(geminiJsonResponse("Уривок", "MAX_TOKENS"))
+            val failed = proc.run("KEY", input) as GeminiRunResult.PartialFailure
+            assertEquals(1, failed.completedCount)
+            server.takeRequest()
+            assertTrue(server.takeRequest().body.readUtf8().contains("Остання фраза"))
+            server.enqueue(geminiJsonResponse("Кінець"))
+            val result = proc.run("KEY", input) as GeminiRunResult.CompletedSummary
+            assertTrue(result.summaryText.contains("Перша частина"))
+            assertTrue(result.summaryText.contains("Кінець"))
+            assertEquals(3, server.requestCount)
+            assertTrue(server.takeRequest().body.readUtf8().contains("Остання фраза"))
+        }
+    }
+
+    @Test
+    fun failedSaveDoesNotAdvanceCompletedCount() = runTest {
+        MockWebServer().use { server ->
+            val store = object : GeminiProgressStore by InMemoryGeminiStore() {
+                override suspend fun saveBatchAtomically(outputs: List<GeminiSegmentOutputEntity>) {
+                    error("disk full")
+                }
+            }
+            server.enqueue(geminiJsonResponse("""{"segments":[{"id":1,"text":"Один"}]}"""))
+            val result = testProcessor(server, store).run("KEY", request(GeminiOperation.TRANSLATE_UK, listOf("one")))
+            assertEquals(0, (result as GeminiRunResult.PartialFailure).completedCount)
+        }
+    }
+
+    @Test
+    fun leftHalfSurvivesRightHalfFailure() = runTest {
+        MockWebServer().use { server ->
+            val store = InMemoryGeminiStore()
+            val proc = testProcessor(server, store)
+            val input = request(GeminiOperation.TRANSLATE_UK, listOf("One", "Two"))
+            server.enqueue(geminiJsonResponse("{}", "MAX_TOKENS"))
+            server.enqueue(geminiJsonResponse("""{"segments":[{"id":1,"text":"Один"}]}"""))
+            server.enqueue(MockResponse().setResponseCode(403))
+            val partial = proc.run("KEY", input) as GeminiRunResult.PartialFailure
+            assertEquals(1, partial.completedCount)
+            assertEquals(mapOf(1 to "Один"), store.saved)
+            server.enqueue(geminiJsonResponse("""{"segments":[{"id":2,"text":"Два"}]}"""))
+            assertTrue(proc.run("KEY", input) is GeminiRunResult.CompletedSegments)
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test
+    fun revocationDuringBackoffPreventsRetry() = runTest {
+        MockWebServer().use { server ->
+            var permitted = true
+            val proc = GeminiProcessor(
+                GeminiApiClient(baseUrl = server.url("").toString().trimEnd('/')),
+                GeminiFreeTierCatalog.parse(testCatalogJson) { LocalDate.of(2026, 12, 30) },
+                InMemoryGeminiStore(), sleepFn = { permitted = false }, maySend = { permitted }
+            )
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(geminiJsonResponse("second"))
+            val result = runCatching { proc.run("KEY", request(GeminiOperation.SUMMARY, listOf("one"))) }
+            assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     private fun geminiJsonResponse(innerJson: String, finishReason: String = "STOP"): MockResponse {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         val body = """

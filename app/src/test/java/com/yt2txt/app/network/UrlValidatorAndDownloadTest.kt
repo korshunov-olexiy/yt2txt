@@ -1,6 +1,11 @@
 package com.yt2txt.app.network
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -197,5 +202,40 @@ class UrlValidatorAndDownloadTest {
         assertEquals(2, parsedBad.errors.size)
         assertTrue(parsedBad.errors[0].contains("Рядок 2"))
         assertTrue(parsedBad.errors[1].contains("Рядок 3"))
+    }
+
+    @Test
+    fun ipv6PrefixesAreNotHostNamePrefixes() {
+        val link = "https://[2606:4700:4700::1111]/media"
+        assertEquals(listOf(link), UrlValidator.extractAllUrls("Подивіться відео ($link)."))
+        assertEquals("https://[::1]", UrlValidator.extractFirstUrl("Приклад https://[::1]"))
+        for (host in listOf("fc.example", "fd.example", "fe80.example", "[2606:4700:4700::1111]")) {
+            assertTrue(UrlValidator.validateUrlSyntax("https://$host/media") is UrlValidationResult.Valid)
+        }
+        for (host in listOf("[fc00::1]", "[fd12::1]", "[fe90::1]", "[::1]")) {
+            assertTrue(UrlValidator.validateUrlSyntax("https://$host/media") is UrlValidationResult.Invalid)
+        }
+    }
+
+    @Test
+    fun cancellationInterruptsABlockedReadAndRemovesPartialFile() = runBlocking {
+        MockWebServer().use { server ->
+            val temp = kotlin.io.path.createTempDirectory().toFile()
+            try {
+                val started = CompletableDeferred<Unit>()
+                server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav")
+                    .setBody("a".repeat(65536)).throttleBody(1024, 3, java.util.concurrent.TimeUnit.SECONDS))
+                val job = launch {
+                    UrlDownloadManager(allowLoopbackForTests = true).downloadMedia(
+                        server.url("/audio").toString(), temp, onProgress = { started.complete(Unit) }
+                    )
+                }
+                withTimeout(5000) { started.await() }
+                withTimeout(1500) { job.cancelAndJoin() }
+                assertTrue(temp.listFiles().orEmpty().isEmpty())
+            } finally {
+                temp.deleteRecursively()
+            }
+        }
     }
 }

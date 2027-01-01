@@ -5,11 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yt2txt.app.Yt2TxtApplication
-import com.yt2txt.app.asr.TranscriptCue
 import com.yt2txt.app.asr.TranscriptSegmenter
 import com.yt2txt.app.data.ImportedMediaSource
 import com.yt2txt.app.data.db.DocumentSourceType
-import com.yt2txt.app.data.db.DocumentStatus
 import com.yt2txt.app.data.db.TranscriptDocumentEntity
 import com.yt2txt.app.gemini.CachedGeminiModels
 import com.yt2txt.app.gemini.CatalogValidationResult
@@ -25,11 +23,25 @@ import com.yt2txt.app.ui.theme.ThemePreference
 import com.yt2txt.app.worker.ActiveJobUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableSharedFlow
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.core.content.FileProvider
+import androidx.lifecycle.SavedStateHandle
+import com.yt2txt.app.data.DocumentSnapshot
+import com.yt2txt.app.worker.StartResult
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -94,16 +106,35 @@ data class GeminiSettingsUiState(
     val returnDocumentId: String? = null
 )
 
-data class ExportPayload(
-    val suggestedFileName: String,
-    val mimeType: String,
-    val content: String
-)
+data class ExportFile(val suggestedFileName: String, val mimeType: String)
+
+enum class OutputAction { SAVE, SHARE, COPY }
+
+data class OutputRequest(val data: DocumentSnapshot, val format: String, val action: OutputAction) {
+    val replacements: Map<Int, String>? get() = when (format.substringBefore('.')) {
+        "uk" -> data.translation
+        "proofread" -> data.proofread
+        else -> null
+    }
+
+    fun render(): String {
+        if (format == "summary.txt") return data.document.summaryText.orEmpty().trim() + "\n"
+        val map = replacements
+        val cues = if (map == null) data.cues else data.cues.map { it.copy(text = map[it.segmentId] ?: it.text) }
+        return when (format.substringAfterLast('.')) {
+            "srt" -> TranscriptSegmenter.exportSrt(cues)
+            "json" -> TranscriptSegmenter.exportYt2TxtJson(
+                data.document.detectedLanguage ?: data.document.requestedLanguage, cues
+            )
+            else -> TranscriptSegmenter.exportTxt(cues)
+        }
+    }
+}
 
 sealed class UiEvent {
     data class ShowSnackbar(val message: String) : UiEvent()
-    data class RequestExportFile(val payload: ExportPayload) : UiEvent()
-    data class SharePlainText(val subject: String, val text: String) : UiEvent()
+    data class RequestExportFile(val file: ExportFile) : UiEvent()
+    data class SharePlainText(val subject: String, val text: String?, val stream: Uri?) : UiEvent()
 }
 
 data class PendingGeminiConsent(
@@ -113,7 +144,7 @@ data class PendingGeminiConsent(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
 
     private val app = application as Yt2TxtApplication
     private val repository = app.repository
@@ -124,8 +155,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val geminiCatalog = app.geminiCatalog
     private val ytDlpAdapter = app.ytDlpAdapter
 
-    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
-    val events = _events.asSharedFlow()
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
 
     private val _destination = MutableStateFlow(DetailDestination.EMPTY)
     val destination: StateFlow<DetailDestination> = _destination.asStateFlow()
@@ -136,7 +167,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _matchingDocIds = MutableStateFlow<Set<String>?>(null)
+    private var importJob: Job? = null
+    private var importGeneration = 0L
+    private var launchingFile: ImportedMediaSource? = null
+    private var keyCheck: Job? = null
+    private val _partial = MutableStateFlow<OutputRequest?>(null)
+    val partial = _partial.asStateFlow()
 
     private val _voiceLanguage = MutableStateFlow("auto")
     val voiceLanguage: StateFlow<String> = _voiceLanguage.asStateFlow()
@@ -169,69 +205,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeJob: StateFlow<ActiveJobUiState> = orchestrator.activeJob
     val recordingState: StateFlow<RecordingState> = AudioRecordingService.state
 
-    val documents: StateFlow<List<TranscriptDocumentEntity>> = combine(
-        repository.observeAllDocuments(),
-        _searchQuery,
-        _matchingDocIds
-    ) { all, query, matchedIds ->
-        if (query.isBlank()) all
-        else {
-            val q = query.trim().lowercase()
-            all.filter { doc ->
-                (matchedIds != null && doc.id in matchedIds) ||
-                    doc.title.lowercase().contains(q) ||
-                    doc.previewLine.lowercase().contains(q)
+    val documents = _searchQuery.flatMapLatest { query ->
+        val all = repository.observeAllDocuments()
+        if (query.isBlank()) all else {
+            delay(250)
+            combine(all, repository.searchDocumentIds(query)) { docs, matches ->
+                val ids = matches.toHashSet()
+                docs.filter { it.id in ids }
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val selectedDocument: StateFlow<TranscriptDocumentEntity?> = _selectedDocumentId
-        .flatMapLatest { id -> if (id == null) flowOf(null) else repository.observeDocument(id) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    val selectedCues: StateFlow<List<TranscriptCue>> = _selectedDocumentId
-        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeCues(id) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val selectedTranslationMap: StateFlow<Map<Int, String>> = selectedDocument
-        .flatMapLatest { doc ->
-            if (doc == null) flowOf(emptyMap())
-            else repository.observeTranslationMap(doc.id, doc.textVersion, doc.translationModel)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
-
-    val selectedProofreadMap: StateFlow<Map<Int, String>> = selectedDocument
-        .flatMapLatest { doc ->
-            if (doc == null) flowOf(emptyMap())
-            else repository.observeProofreadMap(doc.id, doc.textVersion)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
-
-    private var lastHandledIntentKey: String? = null
-    private var lastProcessedRecordingPath: String? = null
+    val snapshot: StateFlow<DocumentSnapshot?> = _selectedDocumentId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(null)
+            else repository.observeSnapshot(id).onStart { emit(null) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     init {
-        // Automatically start transcription once voice recording transitions to FINISHED
         viewModelScope.launch {
             recordingState.collect { rec ->
-                if (rec.phase == RecordingPhase.FINISHED && !rec.outputFilePath.isNullOrBlank()) {
-                    if (lastProcessedRecordingPath != rec.outputFilePath) {
-                        lastProcessedRecordingPath = rec.outputFilePath
-                        val file = File(rec.outputFilePath)
-                        val title = "Голосовий запис (${TranscriptSegmenter.formatDisplayTime(rec.elapsedMs)})"
-                        val docId = orchestrator.startTranscriptionFromFile(
-                            sourceUri = null,
-                            localFilePath = file.absolutePath,
-                            displayName = title,
-                            sourceType = DocumentSourceType.MICROPHONE,
-                            requestedLanguage = _voiceLanguage.value,
-                            localMediaNote = "Голосовий запис збережено у приватному каталозі застосунку для прослуховування."
-                        )
-                        AudioRecordingService.resetState()
-                        openDocument(docId)
-                    }
+                if (rec.phase == RecordingPhase.FINISHED && rec.documentId != null) {
+                    if (_destination.value == DetailDestination.PREPARE_VOICE) openDocument(rec.documentId)
+                    else emitSnackbar("Голосовий запис збережено в розділі «Записи».")
+                    AudioRecordingService.resetState()
                 }
             }
+        }
+    }
+
+    private fun launchOperation(operation: suspend () -> StartResult) {
+        viewModelScope.launch {
+            val result = operation()
+            if (result is StartResult.Rejected) emitSnackbar(result.reason)
         }
     }
 
@@ -258,14 +264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSearchQuery(query: String) {
-        _searchQuery.value = query
-        viewModelScope.launch(Dispatchers.IO) {
-            if (query.isBlank()) {
-                _matchingDocIds.value = null
-            } else {
-                _matchingDocIds.value = repository.searchDocumentIds(query)
-            }
-        }
+        _searchQuery.value = query.take(4096)
     }
 
     fun setThemePreference(pref: ThemePreference) {
@@ -273,39 +272,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         geminiStore.setThemeMode(pref.name)
     }
 
+    private fun leaveDraft() {
+        if (_destination.value == DetailDestination.PREPARE_FILE) cancelImport()
+        if (_destination.value == DetailDestination.SETTINGS_GEMINI) cancelKeyEdit()
+        _partial.value = null
+    }
+
     fun openHome() {
+        leaveDraft()
+        _selectedDocumentId.value = null
         _destination.value = DetailDestination.EMPTY
     }
 
     fun openAbout() {
+        leaveDraft()
         _destination.value = DetailDestination.ABOUT
     }
 
-    fun closeAbout() {
-        if (_selectedDocumentId.value != null) {
-            _destination.value = DetailDestination.DOCUMENT
-        } else {
-            _destination.value = DetailDestination.EMPTY
-        }
-    }
+    fun closeAbout() = openHome()
 
     fun openDocument(documentId: String) {
+        leaveDraft()
         _selectedDocumentId.value = documentId
         _destination.value = DetailDestination.DOCUMENT
     }
 
     fun openPrepareVoice() {
+        leaveDraft()
         _destination.value = DetailDestination.PREPARE_VOICE
     }
 
     fun openPrepareUrl(prefillText: String? = null, fromShare: Boolean = false) {
+        leaveDraft()
         if (prefillText != null) {
-            val parsed = UrlValidator.parseBatchUrls(prefillText)
-            val cleanText = if (parsed.validUrls.isNotEmpty()) {
-                parsed.validUrls.joinToString("\n") { it.normalizedUrl }
-            } else {
-                prefillText.trim()
-            }
+            val urls = UrlValidator.extractAllUrls(prefillText)
+            val cleanText = if (fromShare && urls.isNotEmpty()) urls.joinToString("\n") else prefillText.trim()
+            val parsed = UrlValidator.parseBatchUrls(cleanText)
             _prepareUrl.value = PrepareUrlDraft(
                 inputText = cleanText,
                 validUrls = parsed.validUrls,
@@ -319,6 +321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openGeminiSettings(returnToDocumentId: String? = null) {
+        leaveDraft()
         _geminiSettings.update { it.copy(returnDocumentId = returnToDocumentId) }
         _destination.value = DetailDestination.SETTINGS_GEMINI
         refreshYtDlpVersionIfNeeded()
@@ -379,13 +382,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeGeminiSettings() {
         val ret = _geminiSettings.value.returnDocumentId
         _geminiSettings.update { it.copy(returnDocumentId = null) }
-        if (!ret.isNullOrBlank()) {
-            openDocument(ret)
-        } else if (_selectedDocumentId.value != null) {
-            _destination.value = DetailDestination.DOCUMENT
-        } else {
-            _destination.value = DetailDestination.EMPTY
-        }
+        if (!ret.isNullOrBlank()) openDocument(ret) else openHome()
     }
 
     fun setVoiceLanguage(lang: String) {
@@ -393,13 +390,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startVoiceRecording() {
-        if (orchestrator.isBusy()) {
-            emitSnackbar("Зараз виконується інша задача розпізнавання. Завершіть або скасуйте її перед записом.")
-            return
-        }
-        lastProcessedRecordingPath = null
-        val file = mediaSourceManager.newRecordingFile()
-        AudioRecordingService.start(app, file)
+        if (recordingState.value.phase in setOf(RecordingPhase.RECORDING, RecordingPhase.PAUSED)) return
+        AudioRecordingService.start(app, mediaSourceManager.newRecordingFile(), _voiceLanguage.value)
     }
 
     fun pauseVoiceRecording() = AudioRecordingService.pause(app)
@@ -407,19 +399,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun finishVoiceRecording() = AudioRecordingService.finish(app)
     fun cancelVoiceRecording() = AudioRecordingService.cancelRecording(app)
 
+    private fun cancelImport() {
+        importGeneration++
+        importJob?.cancel()
+        val src = _prepareFile.value.source
+        _prepareFile.value = PrepareFileDraft(selectedLanguage = _prepareFile.value.selectedLanguage)
+        if (src != null && src !== launchingFile) {
+            app.appScope.launch(Dispatchers.IO) { repository.discardImport(src) }
+        }
+    }
+
+    override fun onCleared() {
+        cancelImport()
+        super.onCleared()
+    }
+
     fun onFilePicked(uri: Uri) {
+        leaveDraft()
+        val generation = ++importGeneration
         _destination.value = DetailDestination.PREPARE_FILE
         _prepareFile.value = PrepareFileDraft(isImporting = true, selectedLanguage = _prepareFile.value.selectedLanguage)
-        viewModelScope.launch {
+        importJob = viewModelScope.launch(Dispatchers.IO) {
+            var staged: ImportedMediaSource? = null
             try {
                 val imported = mediaSourceManager.prepareLocalUri(uri)
-                _prepareFile.update {
-                    it.copy(source = imported, isImporting = false, error = null)
+                staged = imported
+                withContext(Dispatchers.Main.immediate) {
+                    if (generation == importGeneration) {
+                        _prepareFile.update { it.copy(source = imported, isImporting = false) }
+                        staged = null
+                    }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                _prepareFile.update {
-                    it.copy(isImporting = false, error = e.message ?: "Не вдалося відкрити файл.")
+                withContext(Dispatchers.Main.immediate) {
+                    if (generation == importGeneration) _prepareFile.update {
+                        it.copy(isImporting = false, error = e.message ?: "Не вдалося відкрити файл.")
+                    }
                 }
+            } finally {
+                withContext(NonCancellable) { staged?.let { repository.discardImport(it) } }
             }
         }
     }
@@ -431,20 +451,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startFileTranscription() {
         val draft = _prepareFile.value
         val src = draft.source ?: return
-        if (orchestrator.isBusy()) {
-            emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
-            return
+        if (launchingFile != null) return
+        launchingFile = src
+        val generation = importGeneration
+        app.appScope.launch(Dispatchers.Main.immediate) {
+            try {
+                val result = orchestrator.startTranscriptionFromFile(
+                    sourceUri = src.persistedUri?.let { Uri.parse(it) }, localFilePath = src.localCopyPath,
+                    displayName = src.displayName, sourceType = DocumentSourceType.LOCAL_FILE,
+                    requestedLanguage = draft.selectedLanguage, localMediaNote = src.copiedReason
+                )
+                if (result is StartResult.Rejected) {
+                    if (generation != importGeneration) withContext(Dispatchers.IO) { repository.discardImport(src) }
+                    else emitSnackbar(result.reason)
+                } else if (result is StartResult.Started) {
+                    if (generation == importGeneration) {
+                        _prepareFile.value = PrepareFileDraft()
+                        openDocument(result.ids.first())
+                    }
+                    if (src.persistedUri != null) withContext(Dispatchers.IO) { repository.discardImport(src) }
+                }
+            } finally {
+                launchingFile = null
+            }
         }
-        val docId = orchestrator.startTranscriptionFromFile(
-            sourceUri = src.persistedUri?.let { Uri.parse(it) },
-            localFilePath = src.localCopyPath,
-            displayName = src.displayName,
-            sourceType = DocumentSourceType.LOCAL_FILE,
-            requestedLanguage = draft.selectedLanguage,
-            localMediaNote = src.copiedReason
-        )
-        _prepareFile.value = PrepareFileDraft()
-        openDocument(docId)
     }
 
     fun updateUrlInput(text: String) {
@@ -507,23 +537,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val docIds = orchestrator.startBatchTranscriptionFromUrls(
-            items = parsed.validUrls,
-            requestedLanguage = draft.selectedLanguage
-        )
-        _prepareUrl.value = PrepareUrlDraft(selectedLanguage = draft.selectedLanguage)
-
-        if (docIds.size == 1) {
-            openDocument(docIds.first())
-        } else if (docIds.size > 1) {
-            emitSnackbar("Додано в чергу обробки: ${docIds.size} посилань.")
-            openDocument(docIds.first())
+        viewModelScope.launch {
+            when (val result = orchestrator.startBatchTranscriptionFromUrls(parsed.validUrls, draft.selectedLanguage)) {
+                is StartResult.Rejected -> emitSnackbar(result.reason)
+                is StartResult.Started -> {
+                    if (_prepareUrl.value == draft) {
+                        _prepareUrl.value = PrepareUrlDraft(selectedLanguage = draft.selectedLanguage)
+                        if (_destination.value == DetailDestination.PREPARE_URL) openDocument(result.ids.first())
+                    }
+                    if (result.ids.size > 1) emitSnackbar("Посилань у черзі: ${result.ids.size}.")
+                }
+            }
         }
     }
 
-    fun handleIncomingShare(intentKey: String, uri: Uri?, sharedText: String?) {
-        if (intentKey == lastHandledIntentKey) return
-        lastHandledIntentKey = intentKey
+    fun handleIncomingShare(uri: Uri?, sharedText: String?) {
         if (uri != null) {
             onFilePicked(uri)
         } else if (!sharedText.isNullOrBlank()) {
@@ -534,7 +562,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelActiveJob() = orchestrator.cancelActiveJob()
 
     fun retryDocument(documentId: String, manualLanguage: String? = null) {
-        orchestrator.retryOrSelectLanguage(documentId, manualLanguage)
+        launchOperation { orchestrator.retryOrSelectLanguage(documentId, manualLanguage) }
     }
 
     fun retryDocumentWithUrl(documentId: String, rawUrl: String) {
@@ -548,11 +576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     emitSnackbar("Одночасно виконується лише одна задача розпізнавання.")
                     return
                 }
-                orchestrator.retryWithUpdatedUrl(
-                    documentId = documentId,
-                    newUrl = res.normalizedUrl,
-                    isYouTube = res.isYouTube
-                )
+                launchOperation { orchestrator.retryWithUpdatedUrl(documentId, res.normalizedUrl, res.isYouTube) }
             }
         }
     }
@@ -570,102 +594,115 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteLocalMediaOnly(documentId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteLocalMediaCopyOnly(documentId)
-            emitSnackbar("Локальну копію аудіо видалено. Текст збережено.")
-        }
-    }
-
-    fun deleteDocument(documentId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (activeJob.value.isRunning && activeJob.value.documentId == documentId) {
-                orchestrator.cancelActiveJob()
-            }
-            if (_selectedDocumentId.value == documentId) {
-                _selectedDocumentId.value = null
-                _destination.value = DetailDestination.EMPTY
-            }
-            repository.deleteDocumentCompletely(documentId)
-            emitSnackbar("Запис видалено.")
-        }
-    }
-
-    fun deleteDocuments(documentIds: Set<String>) {
-        if (documentIds.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            if (activeJob.value.isRunning && activeJob.value.documentId in documentIds) {
-                orchestrator.cancelActiveJob()
-            }
-            if (_selectedDocumentId.value in documentIds) {
-                _selectedDocumentId.value = null
-                _destination.value = DetailDestination.EMPTY
-            }
-            for (id in documentIds) {
-                repository.deleteDocumentCompletely(id)
-            }
-            emitSnackbar("Видалено записів: ${documentIds.size}.")
-        }
-    }
-
-    fun isPlayableMediaAvailable(doc: TranscriptDocumentEntity): Boolean {
-        return mediaSourceManager.isPlayableSourceAvailable(doc.localMediaPath, doc.sourceUri)
-    }
-
-    // --- Export & Share ---
-
-    fun exportDocument(
-        doc: TranscriptDocumentEntity,
-        cues: List<TranscriptCue>,
-        translationMap: Map<Int, String>,
-        format: String
-    ) {
-        val baseName = sanitizeFileName(doc.title)
-        val payload = when (format) {
-            "txt" -> ExportPayload("$baseName.txt", "text/plain", TranscriptSegmenter.exportTxt(cues))
-            "srt" -> ExportPayload("$baseName.srt", "application/x-subrip", TranscriptSegmenter.exportSrt(cues))
-            "json" -> ExportPayload(
-                "$baseName.json",
-                "application/json",
-                TranscriptSegmenter.exportYt2TxtJson(doc.detectedLanguage ?: doc.requestedLanguage, cues)
-            )
-            "uk.txt" -> {
-                val translatedCues = cues.map { it.copy(text = translationMap[it.segmentId] ?: it.text) }
-                ExportPayload("$baseName.uk.txt", "text/plain", TranscriptSegmenter.exportTxt(translatedCues))
-            }
-            "uk.srt" -> {
-                val translatedCues = cues.map { it.copy(text = translationMap[it.segmentId] ?: it.text) }
-                ExportPayload("$baseName.uk.srt", "application/x-subrip", TranscriptSegmenter.exportSrt(translatedCues))
-            }
-            "summary.txt" -> ExportPayload(
-                "$baseName.summary.txt",
-                "text/plain",
-                (doc.summaryText.orEmpty().trim() + "\n")
-            )
-            else -> return
-        }
-        viewModelScope.launch {
-            _events.emit(UiEvent.RequestExportFile(payload))
-        }
-    }
-
-    fun writeExportToUri(uri: Uri, content: String) {
         viewModelScope.launch {
             try {
-                mediaSourceManager.writeUtf8ToUri(uri, content)
-                emitSnackbar("Файл успішно збережено.")
+                orchestrator.delete(documentId, mediaOnly = true)
+                emitSnackbar("Локальну копію аудіо видалено. Текст збережено.")
             } catch (e: Exception) {
-                emitSnackbar("Помилка збереження: ${e.message}")
+                emitSnackbar(e.message ?: "Не вдалося видалити файл.")
             }
         }
     }
 
-    fun shareText(title: String, text: String) {
+    fun deleteDocument(documentId: String) = deleteDocuments(setOf(documentId))
+
+    fun deleteDocuments(documentIds: Set<String>) {
         viewModelScope.launch {
-            _events.emit(UiEvent.SharePlainText(title, text))
+            var deleted = 0
+            for (id in documentIds) {
+                try {
+                    orchestrator.delete(id)
+                    deleted++
+                    if (_selectedDocumentId.value == id) openHome()
+                } catch (e: Exception) {
+                    emitSnackbar(e.message ?: "Не вдалося видалити запис.")
+                }
+            }
+            if (deleted > 0) emitSnackbar("Видалено записів: $deleted.")
         }
     }
 
-    // --- Gemini Settings & Actions ---
+    fun requestOutput(data: DocumentSnapshot, format: String, action: OutputAction) {
+        if (data.document.id != _selectedDocumentId.value) return
+        val request = OutputRequest(data, format, action)
+        val ready = request.replacements?.size
+        if (ready != null && ready < data.cues.size) _partial.value = request
+        else deliver(request)
+    }
+
+    fun resolvePartial(confirmed: Boolean) {
+        val pending = _partial.value ?: return
+        _partial.value = null
+        if (confirmed && pending.data.document.id == _selectedDocumentId.value) deliver(pending)
+    }
+
+    private fun deliver(request: OutputRequest) {
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.Default) { request.render() }
+                val title = request.data.document.title
+                val format = request.format
+                when (request.action) {
+                    OutputAction.SAVE -> {
+                        if (savedState.contains("exportPath")) return@launch
+                        val mime = when (format.substringAfterLast('.')) {
+                            "srt" -> "application/x-subrip"
+                            "json" -> "application/json"
+                            else -> "text/plain"
+                        }
+                        val file = withContext(Dispatchers.IO) {
+                            File.createTempFile("export-", ".tmp", app.cacheDir).apply { writeText(text) }
+                        }
+                        if (savedState.contains("exportPath")) {
+                            withContext(Dispatchers.IO) { file.delete() }
+                            return@launch
+                        }
+                        savedState["exportPath"] = file.absolutePath
+                        _events.send(UiEvent.RequestExportFile(ExportFile("${sanitizeFileName(title)}.$format", mime)))
+                    }
+                    OutputAction.COPY, OutputAction.SHARE -> {
+                        val stream = if (text.length > 100_000) withContext(Dispatchers.IO) {
+                            val dir = File(app.cacheDir, "shared").apply { mkdirs() }
+                            dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000L }
+                                ?.forEach { it.delete() }
+                            val file = File(dir, "${UUID.randomUUID()}.txt").apply { writeText(text) }
+                            FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+                        } else null
+                        if (request.action == OutputAction.COPY) {
+                            val clip = if (stream == null) ClipData.newPlainText(title, text)
+                                else ClipData.newUri(app.contentResolver, title, stream)
+                            app.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                            if (stream != null) emitSnackbar("Довгий текст скопійовано як TXT-файл.")
+                        } else {
+                            _events.send(UiEvent.SharePlainText(title, if (stream == null) text else null, stream))
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                emitSnackbar("Не вдалося підготувати текст: ${e.message}")
+            }
+        }
+    }
+
+    fun finishExport(uri: Uri?) {
+        val path = savedState.remove<String>("exportPath") ?: return
+        app.appScope.launch(Dispatchers.IO) {
+            val file = File(path)
+            try {
+                if (uri != null) {
+                    file.inputStream().use { input ->
+                        val output = app.contentResolver.openOutputStream(uri, "wt") ?: error("Немає доступу до файлу.")
+                        output.use { input.copyTo(it, 65536) }
+                    }
+                    emitSnackbar("Файл збережено.")
+                }
+            } catch (e: Exception) {
+                emitSnackbar("Помилка збереження: ${e.message}")
+            } finally {
+                file.delete()
+            }
+        }
+    }
 
     fun updateGeminiKeyInput(value: String) {
         _geminiSettings.update { it.copy(keyInput = value, errorMessage = null, infoMessage = null) }
@@ -675,8 +712,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _geminiSettings.update { it.copy(searchQuery = query) }
     }
 
+    fun cancelKeyEdit() {
+        keyCheck?.cancel()
+        _geminiSettings.update { it.copy(keyInput = "", isLoading = false, errorMessage = null) }
+    }
+
+    private fun revokeGeneration() {
+        dismissGeminiConsent()
+        orchestrator.cancelGemini()
+    }
+
     fun verifyKeyAndRefreshModels(useEnteredKey: Boolean) {
-        viewModelScope.launch {
+        keyCheck?.cancel()
+        keyCheck = viewModelScope.launch {
             val entered = _geminiSettings.value.keyInput.trim()
             val keyToUse = if (useEnteredKey && entered.isNotEmpty()) {
                 entered
@@ -693,6 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 val rawModels = geminiApi.listAllModels(keyToUse)
+                ensureActive()
                 when (val validated = geminiCatalog.filterLiveModels(rawModels)) {
                     is CatalogValidationResult.StaleCatalog -> {
                         _geminiSettings.update {
@@ -707,6 +756,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is CatalogValidationResult.Valid -> {
                         if (useEnteredKey && entered.isNotEmpty()) {
+                            if (validated.eligibleModels.isEmpty()) {
+                                _geminiSettings.update { it.copy(isLoading = false,
+                                    errorMessage = "Для цього ключа немає доступних моделей Free Tier.") }
+                                return@launch
+                            }
+                            revokeGeneration()
                             geminiStore.saveApiKey(entered)
                         }
                         val now = System.currentTimeMillis()
@@ -755,7 +810,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Exception) {
-                // Never invent model names on error!
+                if (e is CancellationException) throw e
                 _geminiSettings.update {
                     it.copy(
                         isLoading = false,
@@ -776,6 +831,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDataConsentAccepted(accepted: Boolean) {
+        if (!accepted) revokeGeneration()
         geminiStore.setDataConsentAccepted(accepted)
         _geminiSettings.update { it.copy(dataConsentAccepted = accepted) }
     }
@@ -784,12 +840,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (confirmed) {
             geminiStore.confirmFreeTierForSession()
         } else {
+            revokeGeneration()
             geminiStore.revokeSessionConfirmation()
         }
         _geminiSettings.update { it.copy(freeTierConfirmedInSession = confirmed) }
     }
 
     fun deleteGeminiKey() {
+        cancelKeyEdit()
+        revokeGeneration()
         geminiStore.clearAllGeminiData()
         _geminiSettings.update {
             it.copy(
@@ -835,12 +894,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // If user already accepted global data-sharing consent in Settings AND confirmed Free Tier in this session, run directly!
         if (state.dataConsentAccepted && state.freeTierConfirmedInSession) {
-            orchestrator.startGeminiOperation(
-                documentId = doc.id,
-                operation = operation,
-                model = selectedModel,
-                dataSharingConsentGiven = true
-            )
+            launchOperation { orchestrator.startGeminiOperation(doc.id, operation, selectedModel) }
             return
         }
 
@@ -870,17 +924,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _pendingGeminiConsent.value = null
 
-        orchestrator.startGeminiOperation(
-            documentId = pending.documentId,
-            operation = pending.operation,
-            model = pending.model,
-            dataSharingConsentGiven = true
-        )
+        launchOperation {
+            orchestrator.startGeminiOperation(pending.documentId, pending.operation, pending.model)
+        }
     }
 
     private fun emitSnackbar(message: String) {
         viewModelScope.launch {
-            _events.emit(UiEvent.ShowSnackbar(message))
+            _events.send(UiEvent.ShowSnackbar(message))
         }
     }
 

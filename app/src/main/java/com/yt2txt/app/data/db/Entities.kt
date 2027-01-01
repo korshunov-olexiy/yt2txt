@@ -13,6 +13,7 @@ enum class DocumentSourceType {
 }
 
 enum class DocumentStatus {
+    RECORDED,
     PREPARING,
     DOWNLOADING,
     DECODING,

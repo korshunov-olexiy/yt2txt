@@ -260,6 +260,7 @@ Java_com_yt2txt_app_asr_TinyAsrNative_nativeTranscribeFile(
     jstring jLang,
     jint beam,
     jint requestedThreads,
+    jlong startSample,
     jobject callback
 ) {
     (void)clazz;
@@ -331,6 +332,13 @@ Java_com_yt2txt_app_asr_TinyAsrNative_nativeTranscribeFile(
         rewind(pcm_file);
     }
 
+    // Skip only completed pieces. Kotlin adds this offset to the word timestamps.
+    if (startSample < 0 || startSample > INT64_MAX / 2 ||
+        fseeko(pcm_file, (off_t)(startSample * 2), SEEK_SET) != 0) {
+        snprintf(status_buf, sizeof(status_buf), "ERR:resume_pcm");
+        goto cleanup;
+    }
+
     const size_t chunk_samples = 16000; // 1 second chunks
     raw_buf = (int16_t *)malloc(chunk_samples * sizeof(int16_t));
     float_buf = (float *)malloc(chunk_samples * sizeof(float));
@@ -372,7 +380,7 @@ Java_com_yt2txt_app_asr_TinyAsrNative_nativeTranscribeFile(
         if (callback && mid_on_progress) {
             float pos = tinyasr_file_position(file_ctx);
             if (pos < 0.0f) pos = (float)total_pushed / 16000.0f;
-            (*env)->CallVoidMethod(env, callback, mid_on_progress, pos, total_sec);
+            (*env)->CallVoidMethod(env, callback, mid_on_progress, pos + (float)startSample / 16000.0f, total_sec);
             if ((*env)->ExceptionCheck(env)) {
                 (*env)->ExceptionClear(env);
                 snprintf(status_buf, sizeof(status_buf), "ERR:progress_callback");

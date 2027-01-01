@@ -19,7 +19,7 @@ data class BatchUrlParseResult(
 
 object UrlValidator {
 
-    private val URL_REGEX = Regex("""https?://[^\s<>"'()\[\]{}]+""", RegexOption.IGNORE_CASE)
+    private val URL_REGEX = Regex("""https?://(?:\[[0-9a-f:.]+\][^\s<>"'()\[\]{}]*|[^\s<>"'()\[\]{}]+)""", RegexOption.IGNORE_CASE)
 
     private val YOUTUBE_HOSTS = setOf(
         "youtube.com",
@@ -65,12 +65,12 @@ object UrlValidator {
 
     fun extractFirstUrl(sharedText: String): String? {
         val match = URL_REGEX.find(sharedText) ?: return null
-        return match.value.trimEnd('.', ',', ';', ')', ']', '!', '?')
+        return match.value.trimEnd('.', ',', ';', ')', '!', '?')
     }
 
     fun extractAllUrls(rawText: String): List<String> {
         return URL_REGEX.findAll(rawText)
-            .map { it.value.trimEnd('.', ',', ';', ')', ']', '!', '?') }
+            .map { it.value.trimEnd('.', ',', ';', ')', '!', '?') }
             .filter { it.isNotBlank() }
             .distinct()
             .toList()
@@ -154,7 +154,7 @@ object UrlValidator {
             val addresses = InetAddress.getAllByName(host)
             for (addr in addresses) {
                 if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-                    addr.isSiteLocalAddress || addr.isMulticastAddress
+                    addr.isSiteLocalAddress || addr.isMulticastAddress || isUniqueLocal(addr)
                 ) {
                     return "Адреса вказує на приватну або локальну мережу й заблокована."
                 }
@@ -164,6 +164,9 @@ object UrlValidator {
             null
         }
     }
+
+    private fun isUniqueLocal(address: InetAddress): Boolean =
+        address is java.net.Inet6Address && (address.address[0].toInt() and 0xfe) == 0xfc
 
     private fun isPrivateOrLoopbackLiteral(host: String): Boolean {
         val ipv4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(host)
@@ -177,8 +180,11 @@ object UrlValidator {
                 if (a == 192 && b == 168) return true
             }
         }
-        if (host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) {
-            return true
+        // OkHttp has already parsed and canonicalized any numeric IPv6 literal.
+        if (':' in host) {
+            val ip = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return true
+            return ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress ||
+                ip.isSiteLocalAddress || ip.isMulticastAddress || isUniqueLocal(ip)
         }
         return false
     }

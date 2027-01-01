@@ -16,9 +16,42 @@ class StreamingMonoResampler(
     private var hasPrevSample: Boolean = false
     private var prevSample: Float = 0f
 
+    private var lowPass = lowPassFilter()
+
+    // Sixth-order Butterworth, with state preserved between PCM buffers.
+    private fun lowPassFilter(): List<Biquad> {
+        if (inputSampleRate <= targetSampleRate) return emptyList()
+        val omega = 2.0 * Math.PI * (0.415 * targetSampleRate) / inputSampleRate
+        return List(3) { i -> Biquad(omega, kotlin.math.sin((2 * i + 1) * Math.PI / 12)) }
+    }
+
+    private class Biquad(omega: Double, damping: Double) {
+        private val cos = kotlin.math.cos(omega)
+        private val alpha = kotlin.math.sin(omega) * damping
+        private val b = (1 - cos) / (2 * (1 + alpha))
+        private val a1 = -2 * cos / (1 + alpha)
+        private val a2 = (1 - alpha) / (1 + alpha)
+        private var z1 = 0.0
+        private var z2 = 0.0
+
+        fun apply(samples: FloatArray) {
+            for (i in samples.indices) {
+                val x = samples[i] * b
+                val y = x + z1
+                z1 = 2 * x - a1 * y + z2
+                z2 = x - a2 * y
+                samples[i] = y.toFloat()
+            }
+        }
+    }
+
     fun reconfigure(newSampleRate: Int, newChannelCount: Int) {
         if (newSampleRate > 0 && newChannelCount > 0) {
+            if (newSampleRate == inputSampleRate && newChannelCount == channelCount) return
+            phase = 0.0
+            hasPrevSample = false
             inputSampleRate = newSampleRate
+            lowPass = lowPassFilter()
             channelCount = newChannelCount
         }
     }
@@ -98,6 +131,7 @@ class StreamingMonoResampler(
             return
         }
 
+        for (filter in lowPass) filter.apply(mono)
         val step = inputSampleRate.toDouble() / targetSampleRate.toDouble()
         val estimatedOut = ((frameCount.toDouble() / step) + 4.0).toInt().coerceAtLeast(16)
         val out = ShortArray(estimatedOut)

@@ -215,7 +215,7 @@ class YtDlpAdapter(
             val friendly = when {
                 raw.contains("Unsupported URL", ignoreCase = true) ->
                     "За цим посиланням не знайдено підтримуваного відео чи аудіо. Перевірте адресу або змініть посилання."
-                raw.contains("Sign in", ignoreCase = true) || raw.contains("age", ignoreCase = true) ->
+                raw.contains("Sign in", ignoreCase = true) || Regex("""(?i)\bage\b""").containsMatchIn(raw) ->
                     "Відео вимагає авторизації або має вікові обмеження. YT2TXT не обходить обмеження доступу."
                 raw.contains("DRM", ignoreCase = true) ->
                     "Контент захищено DRM і не може бути завантажений."

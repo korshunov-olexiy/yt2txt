@@ -84,7 +84,8 @@ class GeminiProcessor(
     private val maxSegmentsPerBatch: Int = 25,
     private val maxCharsPerBatch: Int = 3200,
     private val maxTransientRetries: Int = 3,
-    private val sleepFn: suspend (Long) -> Unit = { ms -> delay(ms) }
+    private val sleepFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val maySend: () -> Boolean = { true }
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
@@ -236,50 +237,106 @@ class GeminiProcessor(
         }
 
         if (request.operation == GeminiOperation.SUMMARY) {
-            return runSummary(apiKey, request)
+            return runSummary(apiKey, request, onProgress)
         }
 
         return runSegmentedOperation(apiKey, request, onProgress)
     }
 
+    // Conservative UTF-8 byte budget. Split a cue only if it alone exceeds the limit.
+    internal fun summaryChunks(cues: List<TranscriptCue>, budget: Int): List<String> {
+        require(budget >= 4) { "Недостатній ліміт вхідних токенів моделі." }
+        val chunks = mutableListOf<String>()
+        val chunk = StringBuilder()
+        var used = 0
+        fun flush() {
+            if (chunk.isNotEmpty()) chunks.add(chunk.toString())
+            chunk.clear()
+            used = 0
+        }
+        for (cue in cues) {
+            val bytes = cue.text.toByteArray().size
+            if (used > 0 && used + 1L + bytes > budget) flush()
+            if (bytes <= budget) {
+                if (used > 0) {
+                    chunk.append('\n')
+                    used++
+                }
+                chunk.append(cue.text)
+                used += bytes
+            } else {
+                var i = 0
+                while (i < cue.text.length) {
+                    val cp = cue.text.codePointAt(i)
+                    val size = when {
+                        cp < 128 -> 1
+                        cp < 2048 -> 2
+                        cp < 65536 -> 3
+                        else -> 4
+                    }
+                    if (used + size > budget) flush()
+                    chunk.appendCodePoint(cp)
+                    used += size
+                    i += Character.charCount(cp)
+                }
+            }
+        }
+        flush()
+        return chunks
+    }
+
     private suspend fun runSummary(
         apiKey: String,
-        request: GeminiRunRequest
+        request: GeminiRunRequest,
+        onProgress: (Int, Int) -> Unit
     ): GeminiRunResult {
-        val fullText = request.cues.joinToString(separator = "\n") { it.text }
-        val maxInputChars = ((request.model.inputTokenLimit.coerceAtLeast(8000)) * 2).coerceAtMost(120_000)
-        val clipped = if (fullText.length > maxInputChars) fullText.take(maxInputChars) else fullText
-
+        val limit = request.model.inputTokenLimit.takeIf { it > 0 } ?: 8192
+        val budget = minOf(limit - 1024, 120_000)
+        val model = GeminiFreeTierCatalog.normalizeResourceName(request.model.name)
+        val op = request.operation
+        val summaries = mutableListOf<String>()
+        var total = 1
         return try {
-            val outcome = callWithTransientRetry {
-                apiClient.generateContent(
-                    apiKey = apiKey,
-                    modelResourceName = request.model.name,
-                    systemInstruction = SUMMARY_INSTRUCTION,
-                    userContent = clipped,
-                    responseJsonSchema = null
-                )
+            val chunks = summaryChunks(request.cues, budget)
+            require(chunks.isNotEmpty()) { "Немає тексту для конспекту." }
+            total = chunks.size
+            // A changed input budget changes the chunk boundaries.
+            val checkpoint = op.promptVersion * 1_000_000 + budget
+            val saved = if (total > 1) store.loadSavedSegments(
+                request.documentId, request.textVersion, op.storageKey, "uk", model, checkpoint
+            ) else emptyMap()
+            onProgress(0, total)
+            for ((index, chunk) in chunks.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val summary = saved[index] ?: run {
+                    val response = callWithTransientRetry {
+                        apiClient.generateContent(apiKey, request.model.name, SUMMARY_INSTRUCTION, chunk, null)
+                    }
+                    if (response.finishReason != "STOP" || response.text.isBlank()) {
+                        throw GeminiApiError.BadResponse(
+                            "Незавершений конспект, частина ${index + 1} із $total (${response.finishReason})."
+                        )
+                    }
+                    val text = response.text.trim()
+                    if (total > 1) store.saveBatchAtomically(listOf(GeminiSegmentOutputEntity(
+                        documentId = request.documentId, textVersion = request.textVersion,
+                        operation = op.storageKey, targetLang = "uk", modelName = model,
+                        promptVersion = checkpoint, segmentId = index, outputText = text,
+                        savedAtMs = System.currentTimeMillis()
+                    )))
+                    text
+                }
+                summaries.add(summary)
+                onProgress(summaries.size, total)
             }
-            val summary = outcome.text.trim()
-            if (summary.isEmpty()) {
-                GeminiRunResult.PartialFailure(
-                    completedCount = 0,
-                    totalCount = 1,
-                    reason = "Модель повернула порожній конспект.",
-                    error = GeminiApiError.BadResponse("Empty summary")
-                )
-            } else {
-                GeminiRunResult.CompletedSummary(summary)
-            }
+            val text = if (total == 1) summaries.single() else summaries.mapIndexed { i, part ->
+                "Частина ${i + 1} із $total\n$part"
+            }.joinToString("\n\n")
+            GeminiRunResult.CompletedSummary(text)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            GeminiRunResult.PartialFailure(
-                completedCount = 0,
-                totalCount = 1,
-                reason = e.message ?: "Помилка створення конспекту.",
-                error = e
-            )
+            GeminiRunResult.PartialFailure(summaries.size, total, e.message ?: "Помилка створення конспекту.", e)
         }
     }
 
@@ -316,29 +373,19 @@ class GeminiProcessor(
             }
 
             try {
-                val results = processBatchWithSplitRecovery(
-                    apiKey = apiKey,
-                    request = request,
-                    batch = missingInBatch,
-                    remainingDepth = 6
-                )
-
-                val now = System.currentTimeMillis()
-                val entities = results.map { item ->
-                    persisted[item.id] = item.text
-                    GeminiSegmentOutputEntity(
-                        documentId = request.documentId,
-                        textVersion = request.textVersion,
-                        operation = request.operation.storageKey,
-                        targetLang = targetLang,
-                        modelName = modelName,
-                        promptVersion = request.operation.promptVersion,
-                        segmentId = item.id,
-                        outputText = item.text,
-                        savedAtMs = now
-                    )
+                processBatchWithSplitRecovery(apiKey, request, missingInBatch, remainingDepth = 6) { results ->
+                    val now = System.currentTimeMillis()
+                    val entities = results.map { item ->
+                        GeminiSegmentOutputEntity(
+                            documentId = request.documentId, textVersion = request.textVersion,
+                            operation = request.operation.storageKey, targetLang = targetLang,
+                            modelName = modelName, promptVersion = request.operation.promptVersion,
+                            segmentId = item.id, outputText = item.text, savedAtMs = now
+                        )
+                    }
+                    store.saveBatchAtomically(entities)
+                    for (item in results) persisted[item.id] = item.text
                 }
-                store.saveBatchAtomically(entities)
 
                 completedBatches++
                 onProgress(completedBatches, totalBatches)
@@ -372,8 +419,9 @@ class GeminiProcessor(
         apiKey: String,
         request: GeminiRunRequest,
         batch: List<TranscriptCue>,
-        remainingDepth: Int
-    ): List<SegmentInputDto> {
+        remainingDepth: Int,
+        save: suspend (List<SegmentInputDto>) -> Unit
+    ) {
         val expectedIds = batch.map { it.segmentId }
         val payloadJson = json.encodeToString(
             SegmentsPayloadDto(
@@ -425,7 +473,8 @@ class GeminiProcessor(
             } else {
                 val validated = validateSegmentResponse(expectedIds, outcome.text)
                 if (validated.isSuccess) {
-                    return validated.getOrThrow()
+                    save(validated.getOrThrow())
+                    return
                 }
                 lastValidationError = validated.exceptionOrNull()
             }
@@ -434,9 +483,9 @@ class GeminiProcessor(
         // Split batch in half down to single segment on truncated/incomplete/invalid response
         if (batch.size > 1 && remainingDepth > 0) {
             val mid = batch.size / 2
-            val left = processBatchWithSplitRecovery(apiKey, request, batch.subList(0, mid), remainingDepth - 1)
-            val right = processBatchWithSplitRecovery(apiKey, request, batch.subList(mid, batch.size), remainingDepth - 1)
-            return left + right
+            processBatchWithSplitRecovery(apiKey, request, batch.subList(0, mid), remainingDepth - 1, save)
+            processBatchWithSplitRecovery(apiKey, request, batch.subList(mid, batch.size), remainingDepth - 1, save)
+            return
         }
 
         throw GeminiApiError.BadResponse(
@@ -448,6 +497,7 @@ class GeminiProcessor(
         var attempt = 0
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (!maySend()) throw CancellationException("Доступ Gemini відкликано.")
             try {
                 return block()
             } catch (e: GeminiApiError.RateLimited) {

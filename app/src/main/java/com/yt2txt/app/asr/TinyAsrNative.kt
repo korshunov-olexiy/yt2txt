@@ -91,6 +91,7 @@ object TinyAsrNative {
         vadModelPath: String,
         pcmPath: String,
         languageCode: String,
+        startSample: Long = 0L,
         beam: Int = 4,
         threads: Int = 0,
         callback: TinyAsrTranscribeCallback
@@ -103,6 +104,7 @@ object TinyAsrNative {
             languageCode,
             beam,
             threads,
+            startSample,
             callback
         )
         when {
@@ -132,6 +134,7 @@ object TinyAsrNative {
         lang: String,
         beam: Int,
         requestedThreads: Int,
+        startSample: Long,
         callback: TinyAsrTranscribeCallback?
     ): String
 }

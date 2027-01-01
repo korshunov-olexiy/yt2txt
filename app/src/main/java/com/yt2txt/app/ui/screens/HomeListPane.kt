@@ -1,6 +1,7 @@
 package com.yt2txt.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -87,6 +88,7 @@ fun HomeListPane(
     selectedDocumentId: String?,
     searchQuery: String,
     activeJob: ActiveJobUiState,
+    recordingActive: Boolean,
     isDualPaneActive: Boolean,
     onSearchChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -99,7 +101,8 @@ fun HomeListPane(
     onPasteUrl: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(searchQuery.isNotBlank()) }
+    var showMenu by remember { mutableStateOf(false) }
     var showNewSheet by rememberSaveable { mutableStateOf(false) }
 
     var isSelectionMode by rememberSaveable { mutableStateOf(false) }
@@ -195,19 +198,6 @@ fun HomeListPane(
                         )
                     },
                     actions = {
-                        if (documents.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    isSelectionMode = true
-                                    selectedForDelete = emptyList()
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Checklist,
-                                    contentDescription = "Вибрати записи для видалення"
-                                )
-                            }
-                        }
                         IconButton(
                             onClick = {
                                 if (showSearch) {
@@ -223,17 +213,28 @@ fun HomeListPane(
                                 contentDescription = if (showSearch) "Закрити пошук" else "Пошук по записах"
                             )
                         }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Налаштування"
-                            )
-                        }
-                        IconButton(onClick = onOpenAbout) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = "Про…"
-                            )
+                        Box {
+                            IconButton(onClick = { showMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Меню записів")
+                            }
+                            androidx.compose.material3.DropdownMenu(showMenu, { showMenu = false }) {
+                                if (documents.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("Вибрати записи для видалення") },
+                                    onClick = {
+                                        showMenu = false
+                                        isSelectionMode = true
+                                        selectedForDelete = emptyList()
+                                    }
+                                )
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("Налаштування") },
+                                    onClick = { showMenu = false; onOpenSettings() }
+                                )
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("Про програму") },
+                                    onClick = { showMenu = false; onOpenAbout() }
+                                )
+                            }
                         }
                     }
                 )
@@ -254,6 +255,11 @@ fun HomeListPane(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (recordingActive && !isSelectionMode) {
+                androidx.compose.material3.TextButton(onClick = onRecordVoice, modifier = Modifier.fillMaxWidth()) {
+                    Text("Повернутися до запису з мікрофона")
+                }
+            }
             if (showSearch && !isSelectionMode) {
                 OutlinedTextField(
                     value = searchQuery,

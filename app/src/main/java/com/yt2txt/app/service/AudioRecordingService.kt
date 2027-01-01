@@ -22,6 +22,7 @@ import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.yt2txt.app.MainActivity
+import com.yt2txt.app.Yt2TxtApplication
 import com.yt2txt.app.R
 import com.yt2txt.app.audio.WavFileWriter
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ data class RecordingState(
     val elapsedMs: Long = 0L,
     val amplitude: Float = 0f,
     val outputFilePath: String? = null,
+    val documentId: String? = null,
     val errorMessage: String? = null,
     val warningMessage: String? = null
 )
@@ -64,6 +66,7 @@ class AudioRecordingService : Service() {
         const val ACTION_RESUME = "com.yt2txt.app.action.REC_RESUME"
         const val ACTION_FINISH = "com.yt2txt.app.action.REC_FINISH"
         const val ACTION_CANCEL = "com.yt2txt.app.action.REC_CANCEL"
+        const val ACTION_OPEN = "com.yt2txt.app.action.OPEN_RECORDING"
         const val EXTRA_OUTPUT_PATH = "output_path"
 
         private const val MIN_FREE_BYTES = 50L * 1024L * 1024L
@@ -76,9 +79,10 @@ class AudioRecordingService : Service() {
             _state.value = RecordingState()
         }
 
-        fun start(context: Context, outputFile: File) {
+        fun start(context: Context, outputFile: File, language: String) {
             val intent = Intent(context, AudioRecordingService::class.java).apply {
                 action = ACTION_START
+                putExtra("language", language)
                 putExtra(EXTRA_OUTPUT_PATH, outputFile.absolutePath)
             }
             ContextCompat.startForegroundService(context, intent)
@@ -102,6 +106,8 @@ class AudioRecordingService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var language = "auto"
+    @Volatile private var finalizing = false
     private var recordingJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private var wavWriter: WavFileWriter? = null
@@ -129,8 +135,15 @@ class AudioRecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (finalizing) return START_NOT_STICKY
+        if (intent?.action != ACTION_START && currentFile == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_START -> {
+                if (currentFile != null) return START_NOT_STICKY
+                language = intent.getStringExtra("language") ?: "auto"
                 val path = intent.getStringExtra(EXTRA_OUTPUT_PATH)
                 if (path != null) {
                     startRecording(File(path))
@@ -141,7 +154,7 @@ class AudioRecordingService : Service() {
             ACTION_PAUSE -> pauseInternal(null)
             ACTION_RESUME -> resumeInternal()
             ACTION_FINISH -> finishRecording()
-            ACTION_CANCEL -> cancelInternal()
+            ACTION_CANCEL -> finishRecording(discard = true)
         }
         return START_NOT_STICKY
     }
@@ -164,8 +177,6 @@ class AudioRecordingService : Service() {
             stopSelf()
             return
         }
-
-        stopResources(deleteFile = false)
 
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -228,7 +239,12 @@ class AudioRecordingService : Service() {
         try {
             recorder.startRecording()
         } catch (e: Exception) {
-            stopResources(deleteFile = true)
+            recorder.release()
+            audioRecord = null
+            wavWriter?.abortAndDelete()
+            wavWriter = null
+            currentFile = null
+            abandonAudioFocus()
             _state.value = RecordingState(
                 phase = RecordingPhase.ERROR,
                 errorMessage = "Не вдалося почати запис: мікрофон зайнятий."
@@ -263,6 +279,7 @@ class AudioRecordingService : Service() {
                         val elapsed = writer.totalDurationMs()
                         val rms = computeRmsNormalized(readBuffer, read)
 
+                        if (finalizing || isPaused) continue
                         _state.value = _state.value.copy(
                             phase = RecordingPhase.RECORDING,
                             elapsedMs = elapsed,
@@ -286,19 +303,14 @@ class AudioRecordingService : Service() {
                 }
             } catch (e: Exception) {
                 if (isActive) {
-                    stopResources(deleteFile = false)
-                    _state.value = RecordingState(
-                        phase = RecordingPhase.ERROR,
-                        errorMessage = "Помилка запису: ${e.message ?: "невідома помилка"}"
-                    )
-                    stopSelf()
+                    launch(Dispatchers.Main) { finishRecording() }
                 }
             }
         }
     }
 
     private fun pauseInternal(warning: String?) {
-        if (_state.value.phase != RecordingPhase.RECORDING) return
+        if (finalizing || _state.value.phase != RecordingPhase.RECORDING) return
         isPaused = true
         try {
             audioRecord?.stop()
@@ -315,7 +327,7 @@ class AudioRecordingService : Service() {
     }
 
     private fun resumeInternal() {
-        if (_state.value.phase != RecordingPhase.PAUSED) return
+        if (finalizing || _state.value.phase != RecordingPhase.PAUSED) return
         val file = currentFile
         if (file != null && !hasEnoughStorage(file.parentFile ?: filesDir)) {
             _state.value = _state.value.copy(
@@ -338,71 +350,44 @@ class AudioRecordingService : Service() {
         }
     }
 
-    private fun finishRecording() {
-        val outFile = currentFile
-        val elapsed = try {
-            recordingJob?.cancel()
-            recordingJob = null
-            try {
-                audioRecord?.stop()
-            } catch (_: Exception) {
-            }
-            audioRecord?.release()
-            audioRecord = null
-            wavWriter?.finish() ?: _state.value.elapsedMs
-        } finally {
-            wavWriter = null
-            abandonAudioFocus()
-        }
-
-        if (outFile == null || !outFile.isFile || elapsed < 300L) {
-            outFile?.delete()
-            _state.value = RecordingState(
-                phase = RecordingPhase.ERROR,
-                errorMessage = "Запис занадто короткий. Спробуйте записати ще раз."
-            )
-        } else {
-            _state.value = RecordingState(
-                phase = RecordingPhase.FINISHED,
-                elapsedMs = elapsed,
-                amplitude = 0f,
-                outputFilePath = outFile.absolutePath
-            )
-        }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun cancelInternal() {
-        stopResources(deleteFile = true)
-        _state.value = RecordingState(phase = RecordingPhase.IDLE)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun stopResources(deleteFile: Boolean) {
-        recordingJob?.cancel()
-        recordingJob = null
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            audioRecord?.release()
-        } catch (_: Exception) {
-        }
-        audioRecord = null
-        if (deleteFile) {
-            wavWriter?.abortAndDelete()
-            currentFile?.delete()
-        } else {
-            try {
-                wavWriter?.finish()
-            } catch (_: Exception) {
-            }
-        }
-        wavWriter = null
+    private fun finishRecording(discard: Boolean = false) {
+        if (finalizing) return
+        val file = currentFile ?: return
+        val writer = wavWriter ?: return
+        val reader = recordingJob
+        val recorder = audioRecord
+        val app = application as Yt2TxtApplication
+        finalizing = true
+        reader?.cancel()
         abandonAudioFocus()
+        // The application owns finalization even if the screen or service is destroyed.
+        app.appScope.launch(Dispatchers.IO) {
+            try {
+                runCatching { recorder?.stop() }
+                reader?.join()
+                runCatching { recorder?.release() }
+                if (discard) {
+                    writer.abortAndDelete()
+                    _state.value = RecordingState()
+                } else {
+                    val elapsed = writer.finish()
+                    check(file.isFile && file.length() > 44L) { "Мікрофон не записав звуку." }
+                    val id = app.jobOrchestrator.registerRecording(file, elapsed, language)
+                    _state.value = RecordingState(
+                        phase = RecordingPhase.FINISHED, elapsedMs = elapsed,
+                        outputFilePath = file.absolutePath, documentId = id
+                    )
+                }
+            } catch (e: Exception) {
+                _state.value = RecordingState(
+                    phase = RecordingPhase.ERROR, outputFilePath = file.absolutePath,
+                    errorMessage = "Не вдалося зберегти запис: ${e.message}"
+                )
+            } finally {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
     }
 
     private fun computeRmsNormalized(buf: ShortArray, count: Int): Float {
@@ -448,7 +433,7 @@ class AudioRecordingService : Service() {
     }
 
     private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -464,7 +449,7 @@ class AudioRecordingService : Service() {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(this, MainActivity::class.java).setAction(ACTION_OPEN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val stopIntent = PendingIntent.getService(
@@ -510,7 +495,7 @@ class AudioRecordingService : Service() {
     }
 
     override fun onDestroy() {
-        stopResources(deleteFile = false)
+        finishRecording()
         serviceScope.cancel()
         super.onDestroy()
     }

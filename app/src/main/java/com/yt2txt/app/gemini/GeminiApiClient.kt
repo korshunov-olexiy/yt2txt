@@ -249,7 +249,7 @@ class GeminiApiClient(
     }
 
     private suspend fun executeAndValidateHttp(request: Request, modelNameForErrors: String?): String {
-        val response = suspendCancellableCoroutine<Response> { cont ->
+        val (response, body) = suspendCancellableCoroutine<Pair<Response, String>> { cont ->
             val call = httpClient.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -260,10 +260,13 @@ class GeminiApiClient(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    if (cont.isActive) {
-                        cont.resume(response)
-                    } else {
-                        response.close()
+                    response.use {
+                        try {
+                            val body = it.body?.string().orEmpty()
+                            if (cont.isActive) cont.resume(it to body)
+                        } catch (e: IOException) {
+                            if (cont.isActive) cont.resumeWithException(GeminiApiError.NetworkError(cause = e))
+                        }
                     }
                 }
             })
@@ -271,7 +274,6 @@ class GeminiApiClient(
 
         response.use { resp ->
             val code = resp.code
-            val body = resp.body?.string().orEmpty()
 
             if (code in 300..399) {
                 throw GeminiApiError.UnexpectedRedirect()

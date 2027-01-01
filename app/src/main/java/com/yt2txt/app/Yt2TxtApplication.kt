@@ -15,7 +15,7 @@ import com.yt2txt.app.worker.JobOrchestrator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 
 class Yt2TxtApplication : Application() {
 
@@ -48,7 +48,7 @@ class Yt2TxtApplication : Application() {
         super.onCreate()
         database = AppDatabase.getInstance(this)
         mediaSourceManager = MediaSourceManager(this)
-        repository = TranscriptRepository(database.transcriptDao(), mediaSourceManager)
+        repository = TranscriptRepository(database, mediaSourceManager)
         modelAssetManager = ModelAssetManager(this)
         audioDecoder = AudioDecoder(this)
         ytDlpAdapter = YtDlpAdapter(this)
@@ -59,7 +59,9 @@ class Yt2TxtApplication : Application() {
         val catalogJson = assets.open("gemini_free_tier_catalog.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
         geminiCatalog = GeminiFreeTierCatalog.parse(catalogJson)
 
+        val recovered = appScope.async(Dispatchers.IO) { repository.markInterruptedJobsOnStartup() }
         jobOrchestrator = JobOrchestrator(
+            awaitStartup = { recovered.await() },
             context = this,
             appScope = appScope,
             repository = repository,
@@ -71,9 +73,5 @@ class Yt2TxtApplication : Application() {
             geminiCatalog = geminiCatalog,
             geminiSettingsStore = geminiSettingsStore
         )
-
-        appScope.launch(Dispatchers.IO) {
-            repository.markInterruptedJobsOnStartup()
-        }
     }
 }

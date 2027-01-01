@@ -7,7 +7,8 @@ import com.yt2txt.app.asr.ModelAssetManager
 import com.yt2txt.app.asr.TinyAsrCancelCallback
 import com.yt2txt.app.asr.TinyAsrNative
 import com.yt2txt.app.asr.TinyAsrTranscribeCallback
-import com.yt2txt.app.asr.TinyAsrWord
+import com.yt2txt.app.asr.TranscriptionCheckpoint
+import kotlin.math.roundToLong
 import com.yt2txt.app.asr.TranscriptSegmenter
 import com.yt2txt.app.audio.AudioDecoder
 import com.yt2txt.app.data.MediaSourceManager
@@ -41,7 +42,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 
 data class ActiveJobUiState(
     val documentId: String? = null,
@@ -54,6 +59,11 @@ data class ActiveJobUiState(
     val detectedUnsupportedLanguage: String? = null
 )
 
+sealed interface StartResult {
+    data class Started(val ids: List<String>) : StartResult
+    data class Rejected(val reason: String) : StartResult
+}
+
 class JobOrchestrator(
     private val context: Context,
     private val appScope: CoroutineScope,
@@ -64,21 +74,25 @@ class JobOrchestrator(
     private val urlDownloadManager: UrlDownloadManager,
     private val geminiApiClient: GeminiApiClient,
     private val geminiCatalog: GeminiFreeTierCatalog,
-    private val geminiSettingsStore: GeminiSettingsStore
+    private val geminiSettingsStore: GeminiSettingsStore,
+    private val awaitStartup: suspend () -> Unit = {}
 ) {
-    private val heavyJobMutex = Mutex()
+    private val changes = Mutex()
+    private val guard = Any()
     private var currentJob: Job? = null
-    private val cancelFlag = AtomicBoolean(false)
+    private var currentId: String? = null
+    private var geminiRunning = false
+    @Volatile private var geminiRevision = 0L
+    private var epoch = 0L
+    private val removed = mutableSetOf<String>()
 
-    // Keeps decoded PCM file path & metadata in memory/temp for seamless manual language override
     private data class CachedDecodedPcm(
         val documentId: String,
         val pcmFile: File,
         val durationMs: Long,
         val initialOffsetMs: Long
     )
-    @Volatile
-    private var lastDecodedPcm: CachedDecodedPcm? = null
+    @Volatile private var lastDecodedPcm: CachedDecodedPcm? = null
 
     private val _activeJob = MutableStateFlow(ActiveJobUiState())
     val activeJob: StateFlow<ActiveJobUiState> = _activeJob.asStateFlow()
@@ -87,423 +101,282 @@ class JobOrchestrator(
         TranscriptionForegroundService.onCancelRequested = { cancelActiveJob() }
     }
 
-    fun isBusy(): Boolean = currentJob?.isActive == true
+    fun isBusy(): Boolean = synchronized(guard) { currentJob?.isCompleted == false }
 
-    fun cancelActiveJob() {
-        cancelFlag.set(true)
-        val prev = _activeJob.value
-        if (prev.isRunning) {
-            _activeJob.value = prev.copy(
-                stageLabel = "Скасування…",
-                progress = null
-            )
+    fun cancelActiveJob() = synchronized(guard) {
+        currentJob?.takeIf { it.isActive }?.let {
+            epoch++
+            _activeJob.value = _activeJob.value.copy(stageLabel = "Скасування…", progress = null)
+            it.cancel()
         }
-        currentJob?.cancel()
-        TranscriptionForegroundService.stop(context)
+        Unit
     }
 
-    fun startTranscriptionFromFile(
-        sourceUri: Uri?,
-        localFilePath: String?,
-        displayName: String,
-        sourceType: DocumentSourceType,
-        requestedLanguage: String,
-        localMediaNote: String? = null,
-        existingDocumentId: String? = null
-    ): String {
-        val docId = existingDocumentId ?: UUID.randomUUID().toString()
+    fun cancelGemini() = synchronized(guard) {
+        geminiRevision++
+        if (geminiRunning) cancelActiveJob()
+    }
+
+    suspend fun delete(id: String, mediaOnly: Boolean = false) = withContext(Dispatchers.IO) {
+        changes.withLock {
+            val waitFor = synchronized(guard) {
+                if (!mediaOnly && currentJob?.isCompleted == false) removed.add(id)
+                if (id == currentId) {
+                    cancelActiveJob()
+                    currentJob
+                } else null
+            }
+            waitFor?.join()
+            if (mediaOnly) repository.deleteLocalMediaCopyOnly(id)
+            else repository.deleteDocumentCompletely(id)
+        }
+    }
+
+    suspend fun startTranscriptionFromFile(
+        sourceUri: Uri?, localFilePath: String?, displayName: String, sourceType: DocumentSourceType,
+        requestedLanguage: String, localMediaNote: String? = null
+    ): StartResult {
         val now = System.currentTimeMillis()
-        val initialDoc = TranscriptDocumentEntity(
-            id = docId,
-            title = displayName,
-            sourceType = sourceType.name,
-            sourceUri = sourceUri?.toString(),
-            localMediaPath = localFilePath,
-            localMediaNote = localMediaNote,
-            requestedLanguage = requestedLanguage,
-            status = DocumentStatus.PREPARING.name,
-            stageMessage = "Підготовка аудіо…",
-            createdAtMs = now,
-            updatedAtMs = now
+        val doc = TranscriptDocumentEntity(
+            id = UUID.randomUUID().toString(), title = displayName, sourceType = sourceType.name,
+            sourceUri = sourceUri?.toString(), localMediaPath = localFilePath, localMediaNote = localMediaNote,
+            requestedLanguage = requestedLanguage, createdAtMs = now, updatedAtMs = now
         )
-        launchSingleHeavyJob(docId, displayName) {
-            repository.upsertDocument(initialDoc)
-            runDecodeAndTranscribe(initialDoc, forceLanguage = requestedLanguage)
-        }
-        return docId
+        return submit(listOf(doc.id), newDocs = listOf(doc)) { runDecodeAndTranscribe(it, requestedLanguage) }
     }
 
-    fun startTranscriptionFromUrl(
-        url: String,
-        isYouTube: Boolean,
-        requestedLanguage: String,
-        existingDocumentId: String? = null
-    ): String {
-        val docId = existingDocumentId ?: UUID.randomUUID().toString()
+    suspend fun registerRecording(file: File, elapsedMs: Long, language: String): String {
         val now = System.currentTimeMillis()
-        val cleanUrl = url.trimEnd('/')
-        val initialTitle = if (isYouTube) "YouTube" else cleanUrl.substringAfterLast('/').ifBlank { "Медіа за посиланням" }
-        val initialDoc = TranscriptDocumentEntity(
-            id = docId,
-            title = initialTitle,
-            sourceType = if (isYouTube) DocumentSourceType.YOUTUBE.name else DocumentSourceType.URL.name,
-            sourceUrl = url,
-            requestedLanguage = requestedLanguage,
-            status = DocumentStatus.DOWNLOADING.name,
-            stageMessage = "Завантаження…",
-            createdAtMs = now,
-            updatedAtMs = now
+        val recording = TranscriptDocumentEntity(
+            id = UUID.randomUUID().toString(),
+            title = "Голосовий запис (${TranscriptSegmenter.formatDisplayTime(elapsedMs)})",
+            sourceType = DocumentSourceType.MICROPHONE.name, localMediaPath = file.absolutePath,
+            requestedLanguage = language, durationMs = elapsedMs,
+            status = DocumentStatus.RECORDED.name, createdAtMs = now, updatedAtMs = now,
+            stageMessage = "Запис збережено. Можна розпочати розпізнавання."
         )
-        launchSingleHeavyJob(docId, initialTitle) {
-            repository.upsertDocument(initialDoc)
-            updateStage(docId, initialTitle, "Завантаження…", null, DocumentStatus.DOWNLOADING)
-
-            val downloaded = urlDownloadManager.downloadMedia(
-                rawUrl = url,
-                targetDir = mediaSourceManager.privateMediaDir(),
-                onStageDetail = { detail ->
-                    appScope.launch(Dispatchers.IO) {
-                        updateStage(docId, initialTitle, detail, null, DocumentStatus.DOWNLOADING)
-                    }
-                },
-                onProgress = { p ->
-                    val label = if (p != null) "Завантаження ${(p * 100).toInt()}%" else "Завантаження…"
-                    pushProgressUi(docId, initialTitle, label, p)
-                }
-            )
-
-            val updatedDoc = initialDoc.copy(
-                title = downloaded.title,
-                localMediaPath = downloaded.file.absolutePath,
-                localMediaNote = "Завантажену аудіодоріжку збережено у приватному каталозі для прослуховування. Її можна видалити окремо від тексту.",
-                durationMs = (downloaded.durationSec ?: 0L) * 1000L,
-                updatedAtMs = System.currentTimeMillis()
-            )
-            repository.upsertDocument(updatedDoc)
-            runDecodeAndTranscribe(updatedDoc, forceLanguage = requestedLanguage)
-        }
-        return docId
+        repository.insertDocuments(listOf(recording))
+        retryOrSelectLanguage(recording.id)
+        return recording.id
     }
 
-    /**
-     * Sequentially downloads and transcribes a batch of URLs (one heavy task at a time).
-     * Creates all queued entries in Room immediately so progress is visible in «Записи».
-     * If a single URL fails, marks it FAILED and continues processing remaining items.
-     * On user cancellation, cancels the active item and marks remaining queued items CANCELLED.
-     */
-    fun startBatchTranscriptionFromUrls(
-        items: List<UrlValidationResult.Valid>,
-        requestedLanguage: String
-    ): List<String> {
-        if (items.isEmpty()) return emptyList()
-        if (items.size == 1) {
-            val single = items.first()
-            return listOf(
-                startTranscriptionFromUrl(
-                    url = single.normalizedUrl,
-                    isYouTube = single.isYouTube,
-                    requestedLanguage = requestedLanguage
-                )
-            )
-        }
-
-        val baseTime = System.currentTimeMillis()
+    suspend fun startBatchTranscriptionFromUrls(
+        items: List<UrlValidationResult.Valid>, requestedLanguage: String
+    ): StartResult {
+        val now = System.currentTimeMillis()
         val total = items.size
-        val plannedDocs = items.mapIndexed { idx, item ->
-            val docId = UUID.randomUUID().toString()
+        val docs = items.mapIndexed { i, item ->
             val title = if (item.isYouTube) {
-                "YouTube (${idx + 1}/$total)"
-            } else {
-                item.normalizedUrl.trimEnd('/').substringAfterLast('/').ifBlank { "Медіа ${idx + 1}/$total" }
-            }
+                if (total == 1) "YouTube" else "YouTube (${i + 1}/$total)"
+            } else item.normalizedUrl.trimEnd('/').substringAfterLast('/').ifBlank { "Медіа за посиланням" }
             TranscriptDocumentEntity(
-                id = docId,
-                title = title,
+                id = UUID.randomUUID().toString(), title = title,
                 sourceType = if (item.isYouTube) DocumentSourceType.YOUTUBE.name else DocumentSourceType.URL.name,
-                sourceUrl = item.normalizedUrl,
-                requestedLanguage = requestedLanguage,
-                status = if (idx == 0) DocumentStatus.DOWNLOADING.name else DocumentStatus.PREPARING.name,
-                stageMessage = if (idx == 0) "[1/$total] Завантаження…" else "У черзі (${idx + 1} із $total)",
-                // Stagger timestamps slightly so newest-first order preserves batch order cleanly
-                createdAtMs = baseTime + (total - idx),
-                updatedAtMs = baseTime
+                sourceUrl = item.normalizedUrl, requestedLanguage = requestedLanguage,
+                stageMessage = "У черзі, ${i + 1} із $total", createdAtMs = now + total - i, updatedAtMs = now
             )
         }
-
-        val firstDoc = plannedDocs.first()
-        launchSingleHeavyJob(firstDoc.id, "Пакет: $total посилань") {
-            for (d in plannedDocs) {
-                repository.upsertDocument(d)
-            }
-
-            var currentIndex = 0
-            try {
-                for (i in plannedDocs.indices) {
-                    currentIndex = i
-                    if (cancelFlag.get()) throw CancellationException("Скасовано користувачем")
-                    val doc = plannedDocs[i]
-                    val prefix = "[${i + 1}/$total] "
-                    try {
-                        updateStage(doc.id, doc.title, "${prefix}Завантаження…", null, DocumentStatus.DOWNLOADING)
-                        val downloaded = urlDownloadManager.downloadMedia(
-                            rawUrl = doc.sourceUrl.orEmpty(),
-                            targetDir = mediaSourceManager.privateMediaDir(),
-                            onStageDetail = { detail ->
-                                appScope.launch(Dispatchers.IO) {
-                                    updateStage(doc.id, doc.title, "$prefix$detail", null, DocumentStatus.DOWNLOADING)
-                                }
-                            },
-                            onProgress = { p ->
-                                val label = if (p != null) "${prefix}Завантаження ${(p * 100).toInt()}%" else "${prefix}Завантаження…"
-                                pushProgressUi(doc.id, doc.title, label, p)
-                            }
-                        )
-                        val updatedDoc = doc.copy(
-                            title = downloaded.title,
-                            localMediaPath = downloaded.file.absolutePath,
-                            localMediaNote = "Завантажену аудіодоріжку збережено у приватному каталозі для прослуховування. Її можна видалити окремо від тексту.",
-                            durationMs = (downloaded.durationSec ?: 0L) * 1000L,
-                            updatedAtMs = System.currentTimeMillis()
-                        )
-                        repository.upsertDocument(updatedDoc)
-                        runDecodeAndTranscribe(updatedDoc, forceLanguage = requestedLanguage)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        // Single item failure does not stop remaining batch URLs
-                        val msg = t.message?.takeIf { it.isNotBlank() } ?: "Помилка обробки посилання."
-                        val latest = repository.getDocument(doc.id) ?: doc
-                        repository.upsertDocument(
-                            latest.copy(
-                                status = DocumentStatus.FAILED.name,
-                                stageMessage = null,
-                                errorMessage = msg,
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    }
-                }
-            } catch (ce: CancellationException) {
-                withContext(NonCancellable) {
-                    val now = System.currentTimeMillis()
-                    for (j in currentIndex until plannedDocs.size) {
-                        val remaining = repository.getDocument(plannedDocs[j].id) ?: continue
-                        val hasCues = repository.getCues(remaining.id).isNotEmpty()
-                        if (!hasCues && remaining.status != DocumentStatus.FAILED.name && remaining.status != DocumentStatus.READY.name) {
-                            repository.upsertDocument(
-                                remaining.copy(
-                                    status = DocumentStatus.CANCELLED.name,
-                                    stageMessage = null,
-                                    errorMessage = "Пакетну обробку скасовано користувачем.",
-                                    updatedAtMs = now
-                                )
-                            )
-                        }
-                    }
-                }
-                throw ce
-            }
-        }
-        return plannedDocs.map { it.id }
-    }
-
-    /**
-     * Retries a failed URL document with an edited/corrected URL in place (no duplicate record).
-     */
-    fun retryWithUpdatedUrl(documentId: String, newUrl: String, isYouTube: Boolean) {
-        appScope.launch(Dispatchers.IO) {
-            val doc = repository.getDocument(documentId) ?: return@launch
-            startTranscriptionFromUrl(
-                url = newUrl,
-                isYouTube = isYouTube,
-                requestedLanguage = doc.requestedLanguage,
-                existingDocumentId = doc.id
-            )
+        val titles = docs.associate { it.id to it.title }
+        return submit(docs.map { it.id }, newDocs = docs) { doc ->
+            downloadAndTranscribe(doc, titles[doc.id])
         }
     }
 
-    /**
-     * Retries a failed document or continues after manual language selection without re-downloading.
-     */
-    fun retryOrSelectLanguage(documentId: String, manualLanguage: String? = null) {
-        appScope.launch(Dispatchers.IO) {
-            val doc = repository.getDocument(documentId) ?: return@launch
-            val lang = manualLanguage ?: doc.requestedLanguage
+    private suspend fun downloadAndTranscribe(doc: TranscriptDocumentEntity, originalTitle: String? = null) {
+        updateStage(doc.id, doc.title, "Завантаження…", null, DocumentStatus.DOWNLOADING)
+        val progress = progressSink(doc)
+        val downloaded = urlDownloadManager.downloadMedia(
+            rawUrl = checkNotNull(doc.sourceUrl), targetDir = mediaSourceManager.privateMediaDir(),
+            onStageDetail = { progress(it, null) },
+            onProgress = { p ->
+                progress(if (p != null) "Завантаження ${(p * 100).toInt()}%" else "Завантаження…", p)
+            }
+        )
+        val updated = doc.copy(
+            title = downloaded.title, localMediaPath = downloaded.file.absolutePath,
+            status = DocumentStatus.DOWNLOADING.name, stageMessage = "Завантаження завершено.",
+            localMediaNote = "Завантажену аудіодоріжку збережено для прослуховування.",
+            durationMs = (downloaded.durationSec ?: 0L) * 1000L, updatedAtMs = System.currentTimeMillis()
+        )
+        withContext(NonCancellable) {
+            repository.updateDocument(updated, originalTitle)
+            if (doc.localMediaPath != null && doc.localMediaPath != updated.localMediaPath) {
+                mediaSourceManager.deletePrivateCopy(doc.localMediaPath)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        runDecodeAndTranscribe(repository.getDocument(doc.id) ?: return, doc.requestedLanguage)
+    }
 
-            val hasLocalOrUri = !doc.localMediaPath.isNullOrBlank() && File(doc.localMediaPath).isFile ||
-                !doc.sourceUri.isNullOrBlank()
+    suspend fun retryWithUpdatedUrl(documentId: String, newUrl: String, isYouTube: Boolean) =
+        submit(listOf(documentId)) { doc ->
+            if (lastDecodedPcm?.documentId == doc.id) lastDecodedPcm = null
+            val updated = doc.copy(
+                sourceUrl = newUrl,
+                sourceType = if (isYouTube) DocumentSourceType.YOUTUBE.name else DocumentSourceType.URL.name
+            )
+            downloadAndTranscribe(updated)
+        }
 
-            if (!hasLocalOrUri && !doc.sourceUrl.isNullOrBlank()) {
-                startTranscriptionFromUrl(
-                    url = doc.sourceUrl,
-                    isYouTube = doc.sourceType == DocumentSourceType.YOUTUBE.name,
-                    requestedLanguage = lang,
-                    existingDocumentId = doc.id
+    suspend fun retryOrSelectLanguage(documentId: String, manualLanguage: String? = null) =
+        submit(listOf(documentId)) { doc ->
+            val updated = doc.copy(requestedLanguage = manualLanguage ?: doc.requestedLanguage)
+            repository.updateDocument(updated)
+            if (updated.localMediaPath?.let { File(it).isFile } != true &&
+                updated.sourceUri.isNullOrBlank() && !updated.sourceUrl.isNullOrBlank()
+            ) downloadAndTranscribe(updated)
+            else runDecodeAndTranscribe(updated, updated.requestedLanguage)
+        }
+
+    suspend fun startGeminiOperation(
+        documentId: String, operation: GeminiOperation, model: GeminiModelInfo,
+        revision: Long = geminiRevision
+    ): StartResult = submit(listOf(documentId), gemini = true) { doc ->
+        if (revision != geminiRevision) throw CancellationException("Доступ Gemini відкликано.")
+        val cues = repository.getCues(documentId)
+        val apiKey = geminiSettingsStore.getApiKey()
+        check(!apiKey.isNullOrBlank()) { "API-ключ Gemini не налаштовано." }
+        val actionLabel = when (operation) {
+            GeminiOperation.TRANSLATE_UK -> "Переклад українською…"
+            GeminiOperation.PROOFREAD -> "Виправлення тексту…"
+            GeminiOperation.SUMMARY -> "Створення конспекту…"
+        }
+        updateStage(doc.id, doc.title, actionLabel, null, DocumentStatus.TRANSLATING)
+        if (operation == GeminiOperation.TRANSLATE_UK) {
+            repository.updateDocument(
+                doc.copy(
+                    status = DocumentStatus.TRANSLATING.name,
+                    translationStatus = "IN_PROGRESS",
+                    translationModel = GeminiFreeTierCatalog.normalizeResourceName(model.name),
+                    updatedAtMs = System.currentTimeMillis()
                 )
-            } else {
-                launchSingleHeavyJob(doc.id, doc.title) {
-                    val updated = doc.copy(
-                        requestedLanguage = lang,
-                        errorMessage = null,
+            )
+        }
+
+        if (operation == GeminiOperation.PROOFREAD) {
+            repository.updateDocument(doc.copy(status = DocumentStatus.TRANSLATING.name, proofreadStatus = "IN_PROGRESS"))
+        }
+
+        val progressStore = object : GeminiProgressStore {
+            override suspend fun loadSavedSegments(
+                documentId: String,
+                textVersion: Int,
+                operation: String,
+                targetLang: String,
+                modelName: String,
+                promptVersion: Int
+            ): Map<Int, String> {
+                return repository.getSavedGeminiSegments(
+                    documentId, textVersion, operation, targetLang, modelName, promptVersion
+                )
+            }
+
+            override suspend fun saveBatchAtomically(outputs: List<GeminiSegmentOutputEntity>) {
+                repository.saveGeminiSegmentsAtomically(outputs)
+            }
+        }
+
+        val processor = GeminiProcessor(
+            apiClient = geminiApiClient,
+            catalog = geminiCatalog,
+            store = progressStore,
+            maySend = {
+                revision == geminiRevision && geminiSettingsStore.isDataConsentAccepted() &&
+                    geminiSettingsStore.freeTierConfirmedInSession && geminiSettingsStore.getApiKey() == apiKey
+            }
+        )
+
+        val progress = progressSink(doc)
+        val result = processor.run(
+            apiKey = apiKey,
+            request = GeminiRunRequest(
+                documentId = doc.id,
+                textVersion = doc.textVersion,
+                sourceLanguage = doc.detectedLanguage ?: doc.requestedLanguage,
+                operation = operation,
+                model = model,
+                cues = cues,
+                freeTierConfirmedInSession = geminiSettingsStore.freeTierConfirmedInSession,
+                dataSharingConsentGiven = geminiSettingsStore.isDataConsentAccepted()
+            ),
+            onProgress = { done, total ->
+                val verb = when (operation) {
+                    GeminiOperation.TRANSLATE_UK -> "Переклад"
+                    GeminiOperation.PROOFREAD -> "Виправлення"
+                    GeminiOperation.SUMMARY -> "Конспект"
+                }
+                val label = "$verb $done із $total"
+                val frac = if (total > 0) done.toFloat() / total.toFloat() else null
+                progress(label, frac)
+            }
+        )
+
+        currentCoroutineContext().ensureActive()
+        val latestDoc = repository.getDocument(doc.id) ?: return@submit
+        when (result) {
+            is GeminiRunResult.CompletedSegments -> {
+                val updated = when (operation) {
+                    GeminiOperation.TRANSLATE_UK -> latestDoc.copy(
+                        status = DocumentStatus.READY.name,
+                        stageMessage = null,
+                        errorMessage = if (result.skippedRedundantTranslation) {
+                            "Оригінал уже українською мовою — зайвий переклад пропущено."
+                        } else null,
+                        translationStatus = if (result.skippedRedundantTranslation) latestDoc.translationStatus else "COMPLETED",
+                        translationModel = GeminiFreeTierCatalog.normalizeResourceName(model.name),
                         updatedAtMs = System.currentTimeMillis()
                     )
-                    repository.upsertDocument(updated)
-                    runDecodeAndTranscribe(updated, forceLanguage = lang)
+                    GeminiOperation.PROOFREAD -> latestDoc.copy(
+                        status = DocumentStatus.READY.name,
+                        stageMessage = null,
+                        errorMessage = null,
+                        proofreadStatus = "COMPLETED",
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    else -> latestDoc.copy(status = DocumentStatus.READY.name)
                 }
+                if (operation == GeminiOperation.PROOFREAD) {
+                    repository.selectProofreadModel(updated, GeminiFreeTierCatalog.normalizeResourceName(model.name))
+                } else repository.updateDocument(updated)
+                _activeJob.value = ActiveJobUiState(documentId = doc.id, title = doc.title, isRunning = false)
             }
-        }
-    }
+            is GeminiRunResult.CompletedSummary -> {
+                repository.updateDocument(
+                    latestDoc.copy(
+                        status = DocumentStatus.READY.name,
+                        stageMessage = null,
+                        errorMessage = null,
+                        summaryText = result.summaryText,
+                        summaryModel = model.name,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                _activeJob.value = ActiveJobUiState(documentId = doc.id, title = doc.title, isRunning = false)
+            }
+            is GeminiRunResult.PartialFailure -> {
+                val partialState = if (operation == GeminiOperation.TRANSLATE_UK) {
+                    if (result.completedCount > 0) "PARTIAL" else "FAILED"
+                } else latestDoc.translationStatus
 
-    fun startGeminiOperation(
-        documentId: String,
-        operation: GeminiOperation,
-        model: GeminiModelInfo,
-        dataSharingConsentGiven: Boolean
-    ) {
-        appScope.launch(Dispatchers.IO) {
-            val doc = repository.getDocument(documentId) ?: return@launch
-            val cues = repository.getCues(documentId)
-            val apiKey = geminiSettingsStore.getApiKey()
-            if (apiKey.isNullOrBlank()) {
+                repository.updateDocument(
+                    latestDoc.copy(
+                        status = DocumentStatus.READY.name,
+                        stageMessage = null,
+                        translationStatus = partialState,
+                        proofreadStatus = if (operation == GeminiOperation.PROOFREAD) {
+                            if (result.completedCount > 0) "PARTIAL" else "FAILED"
+                        } else latestDoc.proofreadStatus,
+                        errorMessage = result.reason,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
                 _activeJob.value = ActiveJobUiState(
                     documentId = doc.id,
                     title = doc.title,
                     isRunning = false,
                     canRetry = true,
-                    errorMessage = "API-ключ Gemini не налаштовано."
+                    errorMessage = result.reason
                 )
-                return@launch
-            }
-
-            launchSingleHeavyJob(doc.id, doc.title) {
-                val actionLabel = when (operation) {
-                    GeminiOperation.TRANSLATE_UK -> "Переклад українською…"
-                    GeminiOperation.PROOFREAD -> "Виправлення тексту…"
-                    GeminiOperation.SUMMARY -> "Створення конспекту…"
-                }
-                updateStage(doc.id, doc.title, actionLabel, null, DocumentStatus.TRANSLATING)
-                if (operation == GeminiOperation.TRANSLATE_UK) {
-                    repository.upsertDocument(
-                        doc.copy(
-                            status = DocumentStatus.TRANSLATING.name,
-                            translationStatus = "IN_PROGRESS",
-                            translationModel = model.name,
-                            updatedAtMs = System.currentTimeMillis()
-                        )
-                    )
-                }
-
-                val progressStore = object : GeminiProgressStore {
-                    override suspend fun loadSavedSegments(
-                        documentId: String,
-                        textVersion: Int,
-                        operation: String,
-                        targetLang: String,
-                        modelName: String,
-                        promptVersion: Int
-                    ): Map<Int, String> {
-                        return repository.getSavedGeminiSegments(
-                            documentId, textVersion, operation, targetLang, modelName, promptVersion
-                        )
-                    }
-
-                    override suspend fun saveBatchAtomically(outputs: List<GeminiSegmentOutputEntity>) {
-                        repository.saveGeminiSegmentsAtomically(outputs)
-                    }
-                }
-
-                val processor = GeminiProcessor(
-                    apiClient = geminiApiClient,
-                    catalog = geminiCatalog,
-                    store = progressStore
-                )
-
-                val result = processor.run(
-                    apiKey = apiKey,
-                    request = GeminiRunRequest(
-                        documentId = doc.id,
-                        textVersion = doc.textVersion,
-                        sourceLanguage = doc.detectedLanguage ?: doc.requestedLanguage,
-                        operation = operation,
-                        model = model,
-                        cues = cues,
-                        freeTierConfirmedInSession = geminiSettingsStore.freeTierConfirmedInSession,
-                        dataSharingConsentGiven = dataSharingConsentGiven
-                    ),
-                    onProgress = { done, total ->
-                        val verb = when (operation) {
-                            GeminiOperation.TRANSLATE_UK -> "Переклад"
-                            GeminiOperation.PROOFREAD -> "Виправлення"
-                            GeminiOperation.SUMMARY -> "Конспект"
-                        }
-                        val label = "$verb $done із $total"
-                        val frac = if (total > 0) done.toFloat() / total.toFloat() else null
-                        pushProgressUi(doc.id, doc.title, label, frac)
-                    }
-                )
-
-                val latestDoc = repository.getDocument(doc.id) ?: doc
-                when (result) {
-                    is GeminiRunResult.CompletedSegments -> {
-                        val updated = when (operation) {
-                            GeminiOperation.TRANSLATE_UK -> latestDoc.copy(
-                                status = DocumentStatus.READY.name,
-                                stageMessage = null,
-                                errorMessage = if (result.skippedRedundantTranslation) {
-                                    "Оригінал уже українською мовою — зайвий переклад пропущено."
-                                } else null,
-                                translationStatus = if (result.skippedRedundantTranslation) latestDoc.translationStatus else "COMPLETED",
-                                translationModel = model.name,
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                            GeminiOperation.PROOFREAD -> latestDoc.copy(
-                                status = DocumentStatus.READY.name,
-                                stageMessage = null,
-                                errorMessage = null,
-                                proofreadStatus = "COMPLETED",
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                            else -> latestDoc.copy(status = DocumentStatus.READY.name)
-                        }
-                        repository.upsertDocument(updated)
-                        _activeJob.value = ActiveJobUiState(documentId = doc.id, title = doc.title, isRunning = false)
-                    }
-                    is GeminiRunResult.CompletedSummary -> {
-                        repository.upsertDocument(
-                            latestDoc.copy(
-                                status = DocumentStatus.READY.name,
-                                stageMessage = null,
-                                errorMessage = null,
-                                summaryText = result.summaryText,
-                                summaryModel = model.name,
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                        _activeJob.value = ActiveJobUiState(documentId = doc.id, title = doc.title, isRunning = false)
-                    }
-                    is GeminiRunResult.PartialFailure -> {
-                        val partialState = if (operation == GeminiOperation.TRANSLATE_UK) {
-                            if (result.completedCount > 0) "PARTIAL" else "FAILED"
-                        } else latestDoc.translationStatus
-
-                        repository.upsertDocument(
-                            latestDoc.copy(
-                                status = DocumentStatus.READY.name,
-                                stageMessage = null,
-                                translationStatus = partialState,
-                                errorMessage = result.reason,
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                        _activeJob.value = ActiveJobUiState(
-                            documentId = doc.id,
-                            title = doc.title,
-                            isRunning = false,
-                            canRetry = true,
-                            errorMessage = result.reason
-                        )
-                    }
-                }
             }
         }
     }
@@ -512,11 +385,15 @@ class JobOrchestrator(
         doc: TranscriptDocumentEntity,
         forceLanguage: String
     ) {
+        val owner = currentCoroutineContext()[Job]!!
+        owner.ensureActive()
         val workDir = mediaSourceManager.newTaskWorkDir(doc.id)
         var keepWorkDirForManualLang = false
 
         try {
-            val cached = lastDecodedPcm?.takeIf { it.documentId == doc.id && it.pcmFile.isFile && it.pcmFile.length() > 0L }
+            val cached = lastDecodedPcm?.takeIf {
+                it.documentId == doc.id && it.pcmFile.isFile && it.pcmFile.length() > 0L
+            }
             val pcmFile: File
             val durationMs: Long
             val initialOffsetMs: Long
@@ -531,13 +408,14 @@ class JobOrchestrator(
                 val uri = if (localFile == null) doc.sourceUri?.let { Uri.parse(it) } else null
                 val outPcm = File(workDir, "audio_16k_mono.pcm")
 
+                val decoding = progressSink(doc)
                 val decoded = audioDecoder.decodeToPcm16k(
                     sourceUri = uri,
                     sourceFile = localFile,
                     outputPcmFile = outPcm,
                     onProgress = { p ->
                         val label = if (p != null) "Підготовка аудіо ${(p * 100).toInt()}%" else "Підготовка аудіо…"
-                        pushProgressUi(doc.id, doc.title, label, p)
+                        decoding(label, p)
                     }
                 )
                 pcmFile = decoded.pcmFile
@@ -558,7 +436,7 @@ class JobOrchestrator(
                     pcmPath = pcmFile.absolutePath,
                     threads = 0,
                     cancelCallback = object : TinyAsrCancelCallback {
-                        override fun isCancelled(): Boolean = cancelFlag.get()
+                        override fun isCancelled(): Boolean = !owner.isActive
                     }
                 )
                 when (detectResult) {
@@ -574,7 +452,7 @@ class JobOrchestrator(
                         if (resolvedLang !in ModelAssetManager.SUPPORTED_LANGUAGES) {
                             keepWorkDirForManualLang = true
                             val msg = "Визначено мову «$resolvedLang», але вбудована модель TinyASR підтримує лише українську (uk), англійську (en) та російську (ru). Оберіть мову вручну без повторного завантаження."
-                            repository.upsertDocument(
+                            repository.updateDocument(
                                 doc.copy(
                                     detectedLanguage = resolvedLang,
                                     durationMs = durationMs,
@@ -599,27 +477,37 @@ class JobOrchestrator(
             }
 
             val totalFormatted = TranscriptSegmenter.formatDisplayTime(durationMs)
-            updateStage(doc.id, doc.title, "Розпізнано 00:00 з $totalFormatted", 0f, DocumentStatus.TRANSCRIBING)
+            val checkpoint = TranscriptionCheckpoint.open(mediaSourceManager.checkpointFile(doc.id), pcmFile, resolvedLang)
+            val start = checkpoint.nextSample
+            val offsetSec = start.toDouble() / 16000.0
+            val current = TranscriptSegmenter.formatDisplayTime(start / 16)
+            updateStage(doc.id, doc.title, "Розпізнано $current з $totalFormatted",
+                (start / 16f / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f), DocumentStatus.TRANSCRIBING)
 
-            val collectedWords = mutableListOf<TinyAsrWord>()
+            val transcription = progressSink(doc)
+            val collectedWords = checkpoint.words
             val asrResult = TinyAsrNative.transcribeFile(
                 asrModelPath = models.asrModelFile.absolutePath,
                 vadModelPath = models.vadModelFile.absolutePath,
                 pcmPath = pcmFile.absolutePath,
                 languageCode = resolvedLang,
+                startSample = start,
                 beam = 4,
                 threads = 0,
                 callback = object : TinyAsrTranscribeCallback {
-                    override fun isCancelled(): Boolean = cancelFlag.get()
+                    override fun isCancelled(): Boolean = !owner.isActive
 
                     override fun onWordsJson(wordsJsonArray: String) {
                         val parsed = TranscriptSegmenter.parseWordChunkJson(wordsJsonArray)
-                        if (parsed.isNotEmpty()) {
-                            collectedWords.addAll(parsed)
+                        for (word in parsed) {
+                            collectedWords.add(if (start == 0L) word else word.copy(
+                                start = word.start + offsetSec, end = word.end + offsetSec
+                            ))
                         }
                     }
 
                     override fun onProgress(decodedSec: Float, totalSec: Float) {
+                        if (decodedSec < totalSec) checkpoint.commit((decodedSec.toDouble() * 16000).roundToLong())
                         val decodedMs = (decodedSec * 1000f).toLong().coerceAtMost(durationMs)
                         val frac = if (totalSec > 0f) (decodedSec / totalSec).coerceIn(0f, 1f) else null
                         val stage = if (durationMs > 0L) {
@@ -627,7 +515,7 @@ class JobOrchestrator(
                         } else {
                             "Розпізнавання…"
                         }
-                        pushProgressUi(doc.id, doc.title, stage, frac)
+                        transcription(stage, frac)
                     }
                 }
             )
@@ -649,6 +537,7 @@ class JobOrchestrator(
                         detectedLanguage = resolvedLang,
                         durationMs = durationMs + initialOffsetMs
                     )
+                    checkpoint.clear()
                     _activeJob.value = ActiveJobUiState(
                         documentId = doc.id,
                         title = doc.title,
@@ -666,112 +555,119 @@ class JobOrchestrator(
         }
     }
 
-    private fun launchSingleHeavyJob(
-        docId: String,
-        title: String,
-        block: suspend () -> Unit
-    ) {
-        if (currentJob?.isActive == true) {
-            _activeJob.value = _activeJob.value.copy(
-                errorMessage = "Одночасно може виконуватися лише одна задача. Дочекайтеся завершення або скасуйте поточну."
-            )
-            return
-        }
-        cancelFlag.set(false)
-        currentJob = appScope.launch(Dispatchers.IO) {
-            if (!heavyJobMutex.tryLock()) return@launch
+    // One owner through cancellation cleanup. Admission and deletion are mutually exclusive.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal suspend fun submit(
+        ids: List<String>,
+        newDocs: List<TranscriptDocumentEntity> = emptyList(),
+        gemini: Boolean = false,
+        process: suspend (TranscriptDocumentEntity) -> Unit
+    ): StartResult = withContext(Dispatchers.IO) {
+        changes.withLock {
+            if (ids.isEmpty()) return@withLock StartResult.Rejected("Черга порожня.")
+            if (isBusy()) return@withLock StartResult.Rejected("Дочекайтеся завершення поточної операції.")
             try {
-                _activeJob.value = ActiveJobUiState(
-                    documentId = docId,
-                    title = title,
-                    stageLabel = "Підготовка…",
-                    progress = null,
-                    isRunning = true
-                )
-                block()
-            } catch (_: CancellationException) {
-                withContext(NonCancellable) {
-                    val existing = repository.getDocument(docId)
-                    if (existing != null) {
-                        val hasCues = repository.getCues(docId).isNotEmpty()
-                        repository.upsertDocument(
-                            existing.copy(
-                                status = if (hasCues) DocumentStatus.READY.name else DocumentStatus.CANCELLED.name,
-                                stageMessage = null,
-                                translationStatus = if (existing.translationStatus == "IN_PROGRESS") "PARTIAL" else existing.translationStatus,
-                                errorMessage = "Задачу скасовано користувачем.",
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    }
-                    _activeJob.value = ActiveJobUiState(
-                        documentId = docId,
-                        title = title,
-                        isRunning = false,
-                        canRetry = true,
-                        errorMessage = "Задачу скасовано."
-                    )
+                awaitStartup()
+                if (newDocs.isNotEmpty()) {
+                    repository.insertDocuments(newDocs)
+                } else {
+                    val old = repository.getDocument(ids.first())
+                        ?: return@withLock StartResult.Rejected("Запис уже видалено.")
+                    repository.updateDocument(old.copy(
+                        status = if (gemini) DocumentStatus.TRANSLATING.name else DocumentStatus.PREPARING.name,
+                        stageMessage = "Підготовка…", errorMessage = null
+                    ))
                 }
-            } catch (t: Throwable) {
-                withContext(NonCancellable) {
-                    val msg = t.message?.takeIf { it.isNotBlank() } ?: "Невідома помилка обробки."
-                    val existing = repository.getDocument(docId)
-                    if (existing != null) {
-                        val hasCues = repository.getCues(docId).isNotEmpty()
-                        repository.upsertDocument(
-                            existing.copy(
-                                status = if (hasCues) DocumentStatus.READY.name else DocumentStatus.FAILED.name,
-                                stageMessage = null,
-                                translationStatus = if (existing.translationStatus == "IN_PROGRESS") "PARTIAL" else existing.translationStatus,
-                                errorMessage = msg,
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    }
-                    _activeJob.value = ActiveJobUiState(
-                        documentId = docId,
-                        title = title,
-                        isRunning = false,
-                        canRetry = true,
-                        errorMessage = msg
-                    )
-                }
-            } finally {
-                TranscriptionForegroundService.stop(context)
-                heavyJobMutex.unlock()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                return@withLock StartResult.Rejected(e.message ?: "Не вдалося підготувати запис.")
             }
+            synchronized(guard) {
+                removed.clear()
+                currentId = ids.first()
+                geminiRunning = gemini
+                // Enter try/finally even if cancelled before the dispatcher picks up this job.
+                currentJob = appScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+                    try {
+                        for (id in ids) {
+                            currentCoroutineContext().ensureActive()
+                            val claimed = synchronized(guard) {
+                                if (id in removed) false else {
+                                    currentId = id
+                                    epoch++
+                                    true
+                                }
+                            }
+                            if (!claimed) continue
+                            val doc = repository.getDocument(id) ?: continue
+                            try {
+                                currentCoroutineContext().ensureActive()
+                                process(doc)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                currentCoroutineContext().ensureActive()
+                                val reason = e.message ?: "Помилка обробки."
+                                repository.finishInterrupted(id, false, reason)
+                                _activeJob.value = ActiveJobUiState(
+                                    documentId = id, title = doc.title, canRetry = true, errorMessage = reason
+                                )
+                            } finally {
+                                synchronized(guard) {
+                                    epoch++
+                                    currentId = null
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        val cancelled = e is CancellationException || !isActive
+                        val reason = if (cancelled) "Обробку скасовано." else e.message ?: "Помилка обробки."
+                        withContext(NonCancellable) {
+                            for (id in ids) {
+                                runCatching { repository.finishInterrupted(id, cancelled, reason) }
+                            }
+                        }
+                    } finally {
+                        synchronized(guard) {
+                            epoch++
+                            currentId = null
+                            geminiRunning = false
+                            _activeJob.value = _activeJob.value.copy(isRunning = false, progress = null)
+                            TranscriptionForegroundService.stop(context)
+                        }
+                    }
+                }
+            }
+            StartResult.Started(ids)
         }
     }
 
-    private suspend fun updateStage(
-        docId: String,
-        title: String,
-        label: String,
-        progress: Float?,
-        status: DocumentStatus
+    internal suspend fun updateStage(
+        docId: String, title: String, label: String, progress: Float?, status: DocumentStatus
     ) {
-        pushProgressUi(docId, title, label, progress)
+        currentCoroutineContext().ensureActive()
         val existing = repository.getDocument(docId)
-        if (existing != null) {
-            repository.upsertDocument(
-                existing.copy(
-                    status = status.name,
-                    stageMessage = label,
-                    updatedAtMs = System.currentTimeMillis()
-                )
-            )
+            ?: throw CancellationException("Запис видалено.")
+        repository.updateDocument(existing.copy(
+            status = status.name, stageMessage = label, updatedAtMs = System.currentTimeMillis()
+        ))
+        synchronized(guard) {
+            epoch++
+            publish(epoch, docId, title, label, progress, true)
         }
     }
 
-    private fun pushProgressUi(docId: String, title: String, label: String, progress: Float?) {
-        if (cancelFlag.get()) return
-        _activeJob.value = ActiveJobUiState(
-            documentId = docId,
-            title = title,
-            stageLabel = label,
-            progress = progress,
-            isRunning = true
-        )
-        TranscriptionForegroundService.startOrUpdate(context, docId, title, label, progress)
+    private fun progressSink(doc: TranscriptDocumentEntity): (String, Float?) -> Unit {
+        val stage = synchronized(guard) { epoch }
+        return { message, value ->
+            synchronized(guard) { publish(stage, doc.id, doc.title, message, value, false) }
+        }
+    }
+
+    private fun publish(stage: Long, id: String, title: String, label: String, value: Float?, immediate: Boolean) {
+        if (currentJob?.isActive != true || stage != epoch || currentId != id) return
+        _activeJob.value = ActiveJobUiState(id, title, label, value, isRunning = true)
+        TranscriptionForegroundService.startOrUpdate(context, id, title, label, value, immediate)
     }
 }

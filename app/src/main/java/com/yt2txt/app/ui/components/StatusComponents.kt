@@ -50,6 +50,7 @@ data class StatusStyle(
 fun statusStyleFor(statusName: String): StatusStyle {
     val cs = MaterialTheme.colorScheme
     return when (runCatching { DocumentStatus.valueOf(statusName) }.getOrNull()) {
+        DocumentStatus.RECORDED -> StatusStyle("Збережено", cs.secondaryContainer, cs.onSecondaryContainer, Icons.Default.CheckCircle)
         DocumentStatus.READY -> StatusStyle("Готово", cs.tertiaryContainer, cs.onTertiaryContainer, Icons.Default.CheckCircle)
         DocumentStatus.DOWNLOADING -> StatusStyle("Завантаження", cs.primaryContainer, cs.onPrimaryContainer, Icons.Default.HourglassTop)
         DocumentStatus.DECODING, DocumentStatus.PREPARING -> StatusStyle("Підготовка", cs.primaryContainer, cs.onPrimaryContainer, Icons.Default.HourglassTop)

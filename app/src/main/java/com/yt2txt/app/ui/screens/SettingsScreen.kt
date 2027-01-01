@@ -82,13 +82,21 @@ fun SettingsScreen(
     onKeyInputChange: (String) -> Unit,
     onVerifyAndRefresh: (useEnteredKey: Boolean) -> Unit,
     onDeleteKey: () -> Unit,
+    onCancelKeyEdit: () -> Unit,
     onModelSearchChange: (String) -> Unit,
     onSelectModel: (String) -> Unit,
     onDataConsentChange: (Boolean) -> Unit,
     onFreeTierConfirmedChange: (Boolean) -> Unit
 ) {
-    var showKeyPlain by rememberSaveable { mutableStateOf(false) }
+    var showKeyPlain by androidx.compose.runtime.remember { mutableStateOf(false) }
     var replacingKey by rememberSaveable { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(state.hasKey, state.isLoading, state.keyInput, state.errorMessage) {
+        if (!state.isLoading && state.keyInput.isBlank() && state.errorMessage == null) {
+            showKeyPlain = false
+            if (state.hasKey) replacingKey = false
+        }
+    }
 
     val filteredModels = state.models.filter { m ->
         val q = state.searchQuery.trim().lowercase()
@@ -367,8 +375,8 @@ fun SettingsScreen(
                             ) {
                                 Button(
                                     onClick = {
+                                        showKeyPlain = false
                                         onVerifyAndRefresh(true)
-                                        replacingKey = false
                                     },
                                     enabled = !state.isLoading && state.keyInput.isNotBlank(),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -380,7 +388,11 @@ fun SettingsScreen(
                                 }
                                 if (replacingKey) {
                                     OutlinedButton(
-                                        onClick = { replacingKey = false },
+                                        onClick = {
+                                            onCancelKeyEdit()
+                                            showKeyPlain = false
+                                            replacingKey = false
+                                        },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
