@@ -240,10 +240,9 @@ fun SettingsScreen(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
                                 text = "Gemini API (Free Tier)",
@@ -251,9 +250,11 @@ fun SettingsScreen(
                                 modifier = Modifier.semantics { heading() }
                             )
                             Text(
-                                text = "до ${state.catalogValidUntil}",
+                                text = "Каталог чинний до ${state.catalogValidUntil}",
                                 style = TabularTimestampStyle,
-                                color = if (state.catalogIsStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (state.catalogIsStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Text(
