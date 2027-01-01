@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -75,6 +76,8 @@ fun SettingsScreen(
     state: GeminiSettingsUiState,
     ytDlpState: YtDlpUiState,
     themePreference: ThemePreference,
+    canInstallPackages: Boolean = true,
+    onRequestInstallPermission: () -> Unit = {},
     onBack: () -> Unit,
     onThemeChange: (ThemePreference) -> Unit,
     onYtDlpChannelChange: (YtDlpUpdateChannel) -> Unit,
@@ -159,6 +162,69 @@ fun SettingsScreen(
                             selected = themePreference,
                             onSelect = onThemeChange
                         )
+                    }
+                }
+            }
+
+            // Unified compact App Update permission card
+            item {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Оновлення застосунку (APK)",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        if (canInstallPackages) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Дозвіл на встановлення оновлень надано",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onRequestInstallPermission,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Керувати дозволом", maxLines = 1, softWrap = false)
+                            }
+                        } else {
+                            Text(
+                                text = "Дозвіл на встановлення з невідомих джерел не надано. Без нього оновлення просто завантажуватимуться у каталог «Завантаження».",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onRequestInstallPermission,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Надати дозвіл", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }

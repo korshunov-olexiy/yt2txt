@@ -44,6 +44,7 @@ import com.yt2txt.app.service.AudioRecordingService
 import com.yt2txt.app.data.DocumentSnapshot
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
@@ -199,7 +203,23 @@ private fun Yt2TxtAppRoot(
 
     val createDocLauncher = rememberLauncherForActivityResult(remember { CreateExport() }, viewModel::finishExport)
 
-    var pendingInstallUri by remember { mutableStateOf<Uri?>(null) }
+    var canInstallPackages by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+        )
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canInstallPackages = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    context.packageManager.canRequestPackageInstalls()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val startApkInstaller: (Uri) -> Unit = { apkUri ->
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -217,12 +237,22 @@ private fun Yt2TxtAppRoot(
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { _ ->
-        val uri = pendingInstallUri
-        pendingInstallUri = null
-        if (uri != null &&
-            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
-        ) {
-            startApkInstaller(uri)
+        canInstallPackages = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+    }
+
+    val openInstallPermissionSettings: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                unknownSourcesLauncher.launch(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                )
+            } catch (_: android.content.ActivityNotFoundException) {
+                // Device has no unknown-sources settings screen
+            }
         }
     }
 
@@ -273,20 +303,12 @@ private fun Yt2TxtAppRoot(
                     context.startActivity(Intent.createChooser(shareIntent, "Поділитися розшифровкою"))
                 }
                 is UiEvent.InstallApk -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                        pendingInstallUri = ev.apkUri
+                    val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        context.packageManager.canRequestPackageInstalls()
+                    canInstallPackages = allowed
+                    if (!allowed) {
                         launch {
-                            snackbarHostState.showSnackbar("Надайте дозвіл на встановлення з цього джерела для завершення оновлення.")
-                        }
-                        try {
-                            unknownSourcesLauncher.launch(
-                                Intent(
-                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                            )
-                        } catch (_: android.content.ActivityNotFoundException) {
-                            startApkInstaller(ev.apkUri)
+                            snackbarHostState.showSnackbar("Дозвіл на встановлення з невідомих джерел не надано. Надайте його в Налаштуваннях.")
                         }
                     } else {
                         startApkInstaller(ev.apkUri)
@@ -369,7 +391,9 @@ private fun Yt2TxtAppRoot(
                             onRemoveMedia = { removeMedia = selectedDoc },
                             activeJob = activeJob, recordingState = recordingState, voiceLang = voiceLang,
                             prepareFile = prepareFile, prepareUrl = prepareUrl, geminiSettings = geminiSettings,
-                            ytDlpState = ytDlpState, appUpdateState = appUpdateState, themePref = themePref, hasMicPermission = hasMicPermission,
+                            ytDlpState = ytDlpState, appUpdateState = appUpdateState, themePref = themePref,
+                            canInstallPackages = canInstallPackages, onRequestInstallPermission = openInstallPermissionSettings,
+                            hasMicPermission = hasMicPermission,
                             micDeniedMessage = micDeniedMessage,
                             onRequestMicAndStart = {
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -434,6 +458,8 @@ private fun DetailPaneRouter(
     ytDlpState: com.yt2txt.app.ui.YtDlpUiState,
     appUpdateState: com.yt2txt.app.ui.AppUpdateUiState,
     themePref: com.yt2txt.app.ui.theme.ThemePreference,
+    canInstallPackages: Boolean,
+    onRequestInstallPermission: () -> Unit,
     hasMicPermission: Boolean,
     micDeniedMessage: String?,
     onRequestMicAndStart: () -> Unit,
@@ -525,6 +551,8 @@ private fun DetailPaneRouter(
                 state = geminiSettings,
                 ytDlpState = ytDlpState,
                 themePreference = themePref,
+                canInstallPackages = canInstallPackages,
+                onRequestInstallPermission = onRequestInstallPermission,
                 onBack = viewModel::closeGeminiSettings,
                 onThemeChange = viewModel::setThemePreference,
                 onYtDlpChannelChange = viewModel::setYtDlpChannel,

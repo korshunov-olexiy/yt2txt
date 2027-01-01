@@ -2,6 +2,7 @@ package com.yt2txt.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yt2txt.app.Yt2TxtApplication
@@ -357,14 +358,25 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val cur = _appUpdateState.value
         val release = cur.availableRelease ?: return
         if (cur.isDownloading) return
+
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            app.packageManager.canRequestPackageInstalls()
+
         appUpdateJob?.cancel()
         appUpdateJob = viewModelScope.launch {
+            if (!canInstall) {
+                emitSnackbar("Дозвіл на встановлення з невідомих джерел не надано. Завантажую оновлення у «Завантаження»…")
+            }
             _appUpdateState.update {
                 it.copy(
                     isDownloading = true,
                     downloadProgress = 0f,
                     downloadedApkPath = null,
-                    statusMessage = "Завантаження ${release.tagName}…",
+                    statusMessage = if (canInstall) {
+                        "Завантаження ${release.tagName}…"
+                    } else {
+                        "Дозвіл на встановлення не надано — завантаження ${release.tagName} у «Завантаження»…"
+                    },
                     errorMessage = null
                 )
             }
@@ -377,17 +389,36 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         _appUpdateState.update { it.copy(downloadProgress = p) }
                     }
                 )
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", apkFile)
-                _appUpdateState.update {
-                    it.copy(
-                        isDownloading = false,
-                        downloadProgress = 1f,
-                        downloadedApkPath = apkFile.absolutePath,
-                        statusMessage = "Оновлення ${release.tagName} завантажено й перевірено (SHA-256).",
-                        errorMessage = null
-                    )
+                if (canInstall) {
+                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", apkFile)
+                    _appUpdateState.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            downloadedApkPath = apkFile.absolutePath,
+                            statusMessage = "Оновлення ${release.tagName} завантажено й перевірено (SHA-256).",
+                            errorMessage = null
+                        )
+                    }
+                    _events.trySend(UiEvent.InstallApk(uri))
+                } else {
+                    val savedName = try {
+                        appUpdateManager.saveApkToPublicDownloads(app, apkFile, release.apkAssetName)
+                    } finally {
+                        apkFile.delete()
+                    }
+                    val msg = "Дозвіл на встановлення не надано. Файл $savedName успішно завантажено у каталог «Завантаження» (SHA-256 перевірено). Надайте дозвіл у Налаштуваннях або встановіть файл вручну."
+                    _appUpdateState.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            downloadedApkPath = null,
+                            statusMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    emitSnackbar("Оновлення $savedName збережено в «Завантаження».")
                 }
-                _events.trySend(UiEvent.InstallApk(uri))
             } catch (ce: CancellationException) {
                 _appUpdateState.update {
                     it.copy(
@@ -398,18 +429,26 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 }
                 throw ce
             } catch (e: Exception) {
+                val errMsg = e.message ?: "Помилка завантаження оновлення."
                 _appUpdateState.update {
                     it.copy(
                         isDownloading = false,
                         downloadProgress = null,
-                        errorMessage = e.message ?: "Помилка завантаження оновлення."
+                        errorMessage = errMsg
                     )
                 }
+                emitSnackbar(errMsg)
             }
         }
     }
 
     fun installDownloadedAppUpdate() {
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            app.packageManager.canRequestPackageInstalls()
+        if (!canInstall) {
+            emitSnackbar("Дозвіл на встановлення з невідомих джерел не надано. Надайте його в Налаштуваннях.")
+            return
+        }
         val path = _appUpdateState.value.downloadedApkPath ?: return
         val file = File(path)
         if (!file.isFile) {

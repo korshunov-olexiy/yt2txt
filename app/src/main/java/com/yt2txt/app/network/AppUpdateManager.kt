@@ -1,5 +1,10 @@
 package com.yt2txt.app.network
 
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -355,6 +360,80 @@ class AppUpdateManager(
         updatesDir.listFiles()?.forEach { f ->
             if (f.isFile && (f.name.endsWith(".apk", ignoreCase = true) || f.name.endsWith(".part", ignoreCase = true))) {
                 f.delete()
+            }
+        }
+    }
+
+    /**
+     * Copies a verified APK into the device's public Downloads folder (used when the user has not
+     * granted REQUEST_INSTALL_PACKAGES / unknown-sources install permission).
+     * Uses MediaStore.Downloads on Android 10+ (API 29+) with zero extra storage permissions.
+     */
+    suspend fun saveApkToPublicDownloads(
+        context: Context,
+        verifiedApk: File,
+        displayName: String
+    ): String = withContext(Dispatchers.IO) {
+        if (!verifiedApk.isFile || verifiedApk.length() <= 0L) {
+            throw AppUpdateException("Перевірений APK-файл відсутній для збереження.")
+        }
+        val safeName = displayName
+            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw AppUpdateException("Не вдалося створити файл у каталозі «Завантаження».")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    verifiedApk.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                    out.flush()
+                } ?: throw AppUpdateException("Не вдалося відкрити потік запису у «Завантаження».")
+
+                val done = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                safeName
+            } catch (e: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+                if (e is AppUpdateException) throw e
+                throw AppUpdateException("Не вдалося зберегти APK у «Завантаження»: ${e.message ?: e.javaClass.simpleName}", e)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val targetDir = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+                publicDir
+            } else {
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: throw AppUpdateException("Каталог «Завантаження» недоступний для запису.")
+            }
+            targetDir.mkdirs()
+            val outFile = File(targetDir, safeName)
+            try {
+                verifiedApk.inputStream().use { input ->
+                    FileOutputStream(outFile).use { out ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                        out.flush()
+                    }
+                }
+                safeName
+            } catch (e: Exception) {
+                outFile.delete()
+                throw AppUpdateException("Не вдалося зберегти APK у «Завантаження»: ${e.message ?: e.javaClass.simpleName}", e)
             }
         }
     }
