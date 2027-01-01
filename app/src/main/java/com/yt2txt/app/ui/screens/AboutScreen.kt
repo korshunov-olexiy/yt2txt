@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,12 +20,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,12 +51,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yt2txt.app.R
+import com.yt2txt.app.ui.AppUpdateUiState
 import com.yt2txt.app.ui.theme.TabularTimestampStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
-    onBack: () -> Unit
+    updateState: AppUpdateUiState = AppUpdateUiState(),
+    onBack: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
+    onDownloadAndInstall: () -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onInstallDownloaded: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appVersionLabel = remember(context) {
@@ -151,6 +166,152 @@ fun AboutScreen(
                                 text = "@a",
                                 style = MaterialTheme.typography.titleMedium,
                                 modifier = Modifier.semantics { heading() }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Оновлення застосунку",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Text(
+                            text = "Перевірка та встановлення нових релізів безпосередньо з GitHub (із перевіркою SHA-256).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (updateState.isDownloading) {
+                            val pct = updateState.downloadProgress?.let { (it * 100).toInt() }
+                            Text(
+                                text = if (pct != null) "Завантаження оновлення: $pct%" else "Завантаження оновлення…",
+                                style = TabularTimestampStyle,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (updateState.downloadProgress != null) {
+                                LinearProgressIndicator(
+                                    progress = { updateState.downloadProgress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            OutlinedButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Скасувати завантаження", maxLines = 1, softWrap = false)
+                            }
+                        } else {
+                            val release = updateState.availableRelease
+                            if (release != null) {
+                                val sizeMb = if (release.apkSizeBytes > 0L) {
+                                    " (%.1f МБ)".format(release.apkSizeBytes / (1024.0 * 1024.0))
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "Доступна версія ${release.tagName}$sizeMb",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (release.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = release.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 6,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!updateState.downloadedApkPath.isNullOrBlank()) {
+                                        Button(
+                                            onClick = onInstallDownloaded,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Встановити", maxLines = 1, softWrap = false)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = onDownloadAndInstall,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Оновити", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onCheckUpdate,
+                                        enabled = !updateState.isChecking,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Перевірити ще раз", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = onCheckUpdate,
+                                    enabled = !updateState.isChecking,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    if (updateState.isChecking) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Перевірка…", maxLines = 1, softWrap = false)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Перевірити оновлення", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+
+                        updateState.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        updateState.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
                     }

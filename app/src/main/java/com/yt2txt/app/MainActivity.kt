@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -177,6 +178,7 @@ private fun Yt2TxtAppRoot(
     val prepareUrl by viewModel.prepareUrl.collectAsStateWithLifecycle()
     val geminiSettings by viewModel.geminiSettings.collectAsStateWithLifecycle()
     val ytDlpState by viewModel.ytDlpState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val pendingConsent by viewModel.pendingGeminiConsent.collectAsStateWithLifecycle()
     val themePref by viewModel.themePreference.collectAsStateWithLifecycle()
 
@@ -196,6 +198,33 @@ private fun Yt2TxtAppRoot(
     }
 
     val createDocLauncher = rememberLauncherForActivityResult(remember { CreateExport() }, viewModel::finishExport)
+
+    var pendingInstallUri by remember { mutableStateOf<Uri?>(null) }
+
+    val startApkInstaller: (Uri) -> Unit = { apkUri ->
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(installIntent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            // Handled cleanly without crashing
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        val uri = pendingInstallUri
+        pendingInstallUri = null
+        if (uri != null &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
+        ) {
+            startApkInstaller(uri)
+        }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -242,6 +271,26 @@ private fun Yt2TxtAppRoot(
                         }
                     }
                     context.startActivity(Intent.createChooser(shareIntent, "Поділитися розшифровкою"))
+                }
+                is UiEvent.InstallApk -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                        pendingInstallUri = ev.apkUri
+                        launch {
+                            snackbarHostState.showSnackbar("Надайте дозвіл на встановлення з цього джерела для завершення оновлення.")
+                        }
+                        try {
+                            unknownSourcesLauncher.launch(
+                                Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            startApkInstaller(ev.apkUri)
+                        }
+                    } else {
+                        startApkInstaller(ev.apkUri)
+                    }
                 }
             }
         }
@@ -320,7 +369,7 @@ private fun Yt2TxtAppRoot(
                             onRemoveMedia = { removeMedia = selectedDoc },
                             activeJob = activeJob, recordingState = recordingState, voiceLang = voiceLang,
                             prepareFile = prepareFile, prepareUrl = prepareUrl, geminiSettings = geminiSettings,
-                            ytDlpState = ytDlpState, themePref = themePref, hasMicPermission = hasMicPermission,
+                            ytDlpState = ytDlpState, appUpdateState = appUpdateState, themePref = themePref, hasMicPermission = hasMicPermission,
                             micDeniedMessage = micDeniedMessage,
                             onRequestMicAndStart = {
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -383,6 +432,7 @@ private fun DetailPaneRouter(
     prepareUrl: com.yt2txt.app.ui.PrepareUrlDraft,
     geminiSettings: com.yt2txt.app.ui.GeminiSettingsUiState,
     ytDlpState: com.yt2txt.app.ui.YtDlpUiState,
+    appUpdateState: com.yt2txt.app.ui.AppUpdateUiState,
     themePref: com.yt2txt.app.ui.theme.ThemePreference,
     hasMicPermission: Boolean,
     micDeniedMessage: String?,
@@ -490,7 +540,14 @@ private fun DetailPaneRouter(
             )
         }
         DetailDestination.ABOUT -> {
-            AboutScreen(onBack = viewModel::closeAbout)
+            AboutScreen(
+                updateState = appUpdateState,
+                onBack = viewModel::closeAbout,
+                onCheckUpdate = viewModel::checkForAppUpdate,
+                onDownloadAndInstall = viewModel::downloadAndInstallAppUpdate,
+                onCancelDownload = viewModel::cancelAppUpdateDownload,
+                onInstallDownloaded = viewModel::installDownloadedAppUpdate
+            )
         }
     }
 }

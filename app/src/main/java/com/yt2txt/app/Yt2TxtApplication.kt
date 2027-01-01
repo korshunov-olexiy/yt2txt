@@ -9,6 +9,7 @@ import com.yt2txt.app.data.db.AppDatabase
 import com.yt2txt.app.gemini.GeminiApiClient
 import com.yt2txt.app.gemini.GeminiFreeTierCatalog
 import com.yt2txt.app.gemini.GeminiSettingsStore
+import com.yt2txt.app.network.AppUpdateManager
 import com.yt2txt.app.network.UrlDownloadManager
 import com.yt2txt.app.network.YtDlpAdapter
 import com.yt2txt.app.worker.JobOrchestrator
@@ -35,6 +36,8 @@ class Yt2TxtApplication : Application() {
         private set
     lateinit var urlDownloadManager: UrlDownloadManager
         private set
+    lateinit var appUpdateManager: AppUpdateManager
+        private set
     lateinit var geminiSettingsStore: GeminiSettingsStore
         private set
     lateinit var geminiApiClient: GeminiApiClient
@@ -53,6 +56,7 @@ class Yt2TxtApplication : Application() {
         audioDecoder = AudioDecoder(this)
         ytDlpAdapter = YtDlpAdapter(this)
         urlDownloadManager = UrlDownloadManager(ytDlpAdapter = ytDlpAdapter)
+        appUpdateManager = AppUpdateManager()
         geminiSettingsStore = GeminiSettingsStore(this)
         geminiApiClient = GeminiApiClient()
 

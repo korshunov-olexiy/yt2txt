@@ -13,6 +13,8 @@ import com.yt2txt.app.gemini.CachedGeminiModels
 import com.yt2txt.app.gemini.CatalogValidationResult
 import com.yt2txt.app.gemini.GeminiModelInfo
 import com.yt2txt.app.gemini.GeminiOperation
+import com.yt2txt.app.network.AppReleaseInfo
+import com.yt2txt.app.network.AppUpdateCheckResult
 import com.yt2txt.app.network.UrlValidationResult
 import com.yt2txt.app.network.UrlValidator
 import com.yt2txt.app.network.YtDlpUpdateChannel
@@ -87,6 +89,16 @@ data class YtDlpUiState(
     val errorMessage: String? = null
 )
 
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float? = null,
+    val availableRelease: AppReleaseInfo? = null,
+    val downloadedApkPath: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
 data class GeminiSettingsUiState(
     val hasKey: Boolean = false,
     val keyInput: String = "",
@@ -135,6 +147,7 @@ sealed class UiEvent {
     data class ShowSnackbar(val message: String) : UiEvent()
     data class RequestExportFile(val file: ExportFile) : UiEvent()
     data class SharePlainText(val subject: String, val text: String?, val stream: Uri?) : UiEvent()
+    data class InstallApk(val apkUri: Uri) : UiEvent()
 }
 
 data class PendingGeminiConsent(
@@ -154,6 +167,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val geminiApi = app.geminiApiClient
     private val geminiCatalog = app.geminiCatalog
     private val ytDlpAdapter = app.ytDlpAdapter
+    private val appUpdateManager = app.appUpdateManager
 
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
@@ -171,6 +185,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private var importGeneration = 0L
     private var launchingFile: ImportedMediaSource? = null
     private var keyCheck: Job? = null
+    private var appUpdateJob: Job? = null
     private val _partial = MutableStateFlow<OutputRequest?>(null)
     val partial = _partial.asStateFlow()
 
@@ -201,6 +216,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
         )
     )
     val ytDlpState: StateFlow<YtDlpUiState> = _ytDlpState.asStateFlow()
+
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
 
     val activeJob: StateFlow<ActiveJobUiState> = orchestrator.activeJob
     val recordingState: StateFlow<RecordingState> = AudioRecordingService.state
@@ -290,6 +308,126 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     fun closeAbout() = openHome()
+
+    fun checkForAppUpdate() {
+        val cur = _appUpdateState.value
+        if (cur.isChecking || cur.isDownloading) return
+        appUpdateJob?.cancel()
+        appUpdateJob = viewModelScope.launch {
+            _appUpdateState.update {
+                it.copy(
+                    isChecking = true,
+                    statusMessage = null,
+                    errorMessage = null
+                )
+            }
+            try {
+                val installedVersion = try {
+                    app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.0.0"
+                } catch (_: Exception) {
+                    "1.0.0"
+                }
+                when (val result = appUpdateManager.checkForUpdate(installedVersion)) {
+                    is AppUpdateCheckResult.UpToDate -> {
+                        _appUpdateState.value = AppUpdateUiState(
+                            statusMessage = "Встановлено актуальну версію (v${result.currentVersion})."
+                        )
+                    }
+                    is AppUpdateCheckResult.UpdateAvailable -> {
+                        _appUpdateState.value = AppUpdateUiState(
+                            availableRelease = result.release,
+                            statusMessage = "Доступна нова версія ${result.release.tagName}."
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _appUpdateState.update {
+                    it.copy(
+                        isChecking = false,
+                        errorMessage = e.message ?: "Не вдалося перевірити оновлення."
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val cur = _appUpdateState.value
+        val release = cur.availableRelease ?: return
+        if (cur.isDownloading) return
+        appUpdateJob?.cancel()
+        appUpdateJob = viewModelScope.launch {
+            _appUpdateState.update {
+                it.copy(
+                    isDownloading = true,
+                    downloadProgress = 0f,
+                    downloadedApkPath = null,
+                    statusMessage = "Завантаження ${release.tagName}…",
+                    errorMessage = null
+                )
+            }
+            try {
+                val updatesDir = File(app.cacheDir, "updates")
+                val apkFile = appUpdateManager.downloadAndVerifyApk(
+                    release = release,
+                    updatesDir = updatesDir,
+                    onProgress = { p ->
+                        _appUpdateState.update { it.copy(downloadProgress = p) }
+                    }
+                )
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", apkFile)
+                _appUpdateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = 1f,
+                        downloadedApkPath = apkFile.absolutePath,
+                        statusMessage = "Оновлення ${release.tagName} завантажено й перевірено (SHA-256).",
+                        errorMessage = null
+                    )
+                }
+                _events.trySend(UiEvent.InstallApk(uri))
+            } catch (ce: CancellationException) {
+                _appUpdateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = null,
+                        statusMessage = "Завантаження оновлення скасовано."
+                    )
+                }
+                throw ce
+            } catch (e: Exception) {
+                _appUpdateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = null,
+                        errorMessage = e.message ?: "Помилка завантаження оновлення."
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedAppUpdate() {
+        val path = _appUpdateState.value.downloadedApkPath ?: return
+        val file = File(path)
+        if (!file.isFile) {
+            _appUpdateState.update {
+                it.copy(
+                    downloadedApkPath = null,
+                    errorMessage = "Файл оновлення більше недоступний. Завантажте його ще раз."
+                )
+            }
+            return
+        }
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        _events.trySend(UiEvent.InstallApk(uri))
+    }
+
+    fun cancelAppUpdateDownload() {
+        appUpdateJob?.cancel()
+    }
 
     fun openDocument(documentId: String) {
         leaveDraft()
