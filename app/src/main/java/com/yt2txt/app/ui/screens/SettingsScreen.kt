@@ -167,10 +167,9 @@ fun SettingsScreen(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
                                 text = "Завантаження відео (yt-dlp)",
@@ -178,13 +177,15 @@ fun SettingsScreen(
                                 modifier = Modifier.semantics { heading() }
                             )
                             Text(
-                                text = when {
+                                text = "Версія: " + when {
                                     ytDlpState.isLoadingVersion -> "перевірка…"
                                     !ytDlpState.version.isNullOrBlank() -> ytDlpState.version
                                     else -> "вбудовано"
                                 },
                                 style = TabularTimestampStyle,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Row(
