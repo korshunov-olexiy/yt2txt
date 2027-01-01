@@ -102,7 +102,8 @@ class UrlValidatorAndDownloadTest {
                 override suspend fun downloadAudio(
                     url: String,
                     targetDir: File,
-                    onProgress: (Float?) -> Unit
+                    onProgress: (Float?) -> Unit,
+                    preferVideo: Boolean
                 ): DownloadedMedia {
                     calledUrl = url
                     onProgress(0.5f)
@@ -136,6 +137,7 @@ class UrlValidatorAndDownloadTest {
         try {
             val fakeAudio = File(tmpDir, "clip.mp4").apply { writeBytes(ByteArray(256) { 0x33 }) }
             val calledUrls = mutableListOf<String>()
+            val preferVideoCalls = mutableListOf<Boolean>()
             val fakeAdapter = object : MediaExtractorAdapter {
                 override suspend fun ensureInitialized() {}
                 override suspend fun getVersion(): String = "2026.12.01"
@@ -145,21 +147,24 @@ class UrlValidatorAndDownloadTest {
                 override suspend fun downloadAudio(
                     url: String,
                     targetDir: File,
-                    onProgress: (Float?) -> Unit
+                    onProgress: (Float?) -> Unit,
+                    preferVideo: Boolean
                 ): DownloadedMedia {
                     calledUrls.add(url)
+                    preferVideoCalls.add(preferVideo)
                     return DownloadedMedia(fakeAudio, "Extracted Web Video", "video/mp4", 42L)
                 }
             }
 
-            // 1. Known platform like TikTok short link goes straight to yt-dlp
+            // 1. Known platform like TikTok short link goes straight to yt-dlp (audio default)
             assertTrue(UrlValidator.isKnownExtractorUrl("https://vt.tiktok.com/YSJYk1RW9L/"))
             val manager = UrlDownloadManager(ytDlpAdapter = fakeAdapter, allowLoopbackForTests = true)
             val tiktokRes = manager.downloadMedia("https://vt.tiktok.com/YSJYk1RW9L/", tmpDir)
             assertEquals("Extracted Web Video", tiktokRes.title)
             assertEquals("https://vt.tiktok.com/YSJYk1RW9L/", calledUrls.last())
+            assertEquals(false, preferVideoCalls.last())
 
-            // 2. Arbitrary web page returning text/html automatically falls back to yt-dlp
+            // 2. Arbitrary web page returning text/html automatically falls back to yt-dlp with preferVideo=true
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
@@ -167,9 +172,10 @@ class UrlValidatorAndDownloadTest {
                     .setBody("<!doctype html><html><body><video src='x'></video></body></html>")
             )
             val pageUrl = server.url("/watch/123").toString()
-            val webRes = manager.downloadMedia(pageUrl, tmpDir)
+            val webRes = manager.downloadMedia(pageUrl, tmpDir, preferVideo = true)
             assertEquals("Extracted Web Video", webRes.title)
             assertEquals(pageUrl, calledUrls.last())
+            assertEquals(true, preferVideoCalls.last())
         } finally {
             tmpDir.deleteRecursively()
             server.shutdown()

@@ -53,7 +53,8 @@ class UrlDownloadManager(
         rawUrl: String,
         targetDir: File,
         onStageDetail: (String) -> Unit = {},
-        onProgress: (Float?) -> Unit = {}
+        onProgress: (Float?) -> Unit = {},
+        preferVideo: Boolean = false
     ): DownloadedMedia = withContext(Dispatchers.IO) {
         val validation = if (allowLoopbackForTests) {
             val parsed = rawUrl.trim().toHttpUrlOrNull()
@@ -77,7 +78,8 @@ class UrlDownloadManager(
                 url = effectiveUrl,
                 targetDir = targetDir,
                 onStageDetail = onStageDetail,
-                onProgress = onProgress
+                onProgress = onProgress,
+                preferVideo = preferVideo
             )
         }
 
@@ -107,7 +109,8 @@ class UrlDownloadManager(
                     url = effectiveUrl,
                     targetDir = targetDir,
                     onStageDetail = onStageDetail,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    preferVideo = preferVideo
                 )
             }
             throw MediaDownloadException(fallback.message ?: "За посиланням знаходиться вебсторінка.")
@@ -118,7 +121,8 @@ class UrlDownloadManager(
         url: String,
         targetDir: File,
         onStageDetail: (String) -> Unit,
-        onProgress: (Float?) -> Unit
+        onProgress: (Float?) -> Unit,
+        preferVideo: Boolean
     ): DownloadedMedia {
         val adapter = ytDlpAdapter
             ?: throw MediaDownloadException("Адаптер yt-dlp недоступний.")
@@ -129,12 +133,13 @@ class UrlDownloadManager(
             }
         }
         ensureDiskSpace(targetDir, 16L * 1024L * 1024L)
-        onStageDetail("Завантаження аудіо через yt-dlp…")
+        onStageDetail(if (preferVideo) "Завантаження відео через yt-dlp…" else "Завантаження аудіо через yt-dlp…")
         return try {
             adapter.downloadAudio(
                 url = url,
                 targetDir = targetDir,
-                onProgress = onProgress
+                onProgress = onProgress,
+                preferVideo = preferVideo
             )
         } catch (e: YtDlpException) {
             throw MediaDownloadException(e.message ?: "Помилка yt-dlp.", e)

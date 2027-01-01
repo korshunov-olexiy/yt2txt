@@ -78,6 +78,7 @@ data class PrepareUrlDraft(
     val lineErrors: List<String> = emptyList(),
     val fromShareIntent: Boolean = false,
     val selectedLanguage: String = "auto",
+    val saveMediaToDownloads: Boolean = false,
     val validationError: String? = null
 )
 
@@ -491,6 +492,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 lineErrors = parsed.errors,
                 fromShareIntent = fromShare,
                 selectedLanguage = _prepareUrl.value.selectedLanguage,
+                saveMediaToDownloads = _prepareUrl.value.saveMediaToDownloads,
                 validationError = if (parsed.validUrls.isEmpty() && fromShare) "У поширеному тексті не знайдено коректного HTTPS-посилання." else null
             )
         }
@@ -692,6 +694,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
         _prepareUrl.update { it.copy(selectedLanguage = lang) }
     }
 
+    fun setUrlSaveToDownloads(enabled: Boolean) {
+        _prepareUrl.update { it.copy(saveMediaToDownloads = enabled) }
+    }
+
     fun startUrlTranscription() {
         val draft = _prepareUrl.value
         val parsed = UrlValidator.parseBatchUrls(draft.inputText)
@@ -715,11 +721,20 @@ class MainViewModel(application: Application, private val savedState: SavedState
         }
 
         viewModelScope.launch {
-            when (val result = orchestrator.startBatchTranscriptionFromUrls(parsed.validUrls, draft.selectedLanguage)) {
+            when (
+                val result = orchestrator.startBatchTranscriptionFromUrls(
+                    items = parsed.validUrls,
+                    requestedLanguage = draft.selectedLanguage,
+                    saveMediaToDownloads = draft.saveMediaToDownloads
+                )
+            ) {
                 is StartResult.Rejected -> emitSnackbar(result.reason)
                 is StartResult.Started -> {
                     if (_prepareUrl.value == draft) {
-                        _prepareUrl.value = PrepareUrlDraft(selectedLanguage = draft.selectedLanguage)
+                        _prepareUrl.value = PrepareUrlDraft(
+                            selectedLanguage = draft.selectedLanguage,
+                            saveMediaToDownloads = draft.saveMediaToDownloads
+                        )
                         if (_destination.value == DetailDestination.PREPARE_URL) openDocument(result.ids.first())
                     }
                     if (result.ids.size > 1) emitSnackbar("Посилань у черзі: ${result.ids.size}.")

@@ -161,7 +161,9 @@ class JobOrchestrator(
     }
 
     suspend fun startBatchTranscriptionFromUrls(
-        items: List<UrlValidationResult.Valid>, requestedLanguage: String
+        items: List<UrlValidationResult.Valid>,
+        requestedLanguage: String,
+        saveMediaToDownloads: Boolean = false
     ): StartResult {
         val now = System.currentTimeMillis()
         val total = items.size
@@ -178,11 +180,15 @@ class JobOrchestrator(
         }
         val titles = docs.associate { it.id to it.title }
         return submit(docs.map { it.id }, newDocs = docs) { doc ->
-            downloadAndTranscribe(doc, titles[doc.id])
+            downloadAndTranscribe(doc, titles[doc.id], saveMediaToDownloads = saveMediaToDownloads)
         }
     }
 
-    private suspend fun downloadAndTranscribe(doc: TranscriptDocumentEntity, originalTitle: String? = null) {
+    private suspend fun downloadAndTranscribe(
+        doc: TranscriptDocumentEntity,
+        originalTitle: String? = null,
+        saveMediaToDownloads: Boolean = false
+    ) {
         updateStage(doc.id, doc.title, "Завантаження…", null, DocumentStatus.DOWNLOADING)
         val progress = progressSink(doc)
         val downloaded = urlDownloadManager.downloadMedia(
@@ -190,12 +196,30 @@ class JobOrchestrator(
             onStageDetail = { progress(it, null) },
             onProgress = { p ->
                 progress(if (p != null) "Завантаження ${(p * 100).toInt()}%" else "Завантаження…", p)
-            }
+            },
+            preferVideo = saveMediaToDownloads
         )
+        var localNote = "Завантажену аудіодоріжку збережено для прослуховування."
+        if (saveMediaToDownloads) {
+            currentCoroutineContext().ensureActive()
+            progress("Збереження у «Завантаження»…", null)
+            localNote = try {
+                val savedName = mediaSourceManager.saveMediaToPublicDownloads(
+                    sourceFile = downloaded.file,
+                    title = downloaded.title,
+                    mimeType = downloaded.mimeType
+                )
+                "Медіа збережено у «Завантаження» ($savedName) та для прослуховування."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                "Завантажено для прослуховування (не вдалося зберегти у «Завантаження»: ${e.message ?: e.javaClass.simpleName})."
+            }
+        }
         val updated = doc.copy(
             title = downloaded.title, localMediaPath = downloaded.file.absolutePath,
             status = DocumentStatus.DOWNLOADING.name, stageMessage = "Завантаження завершено.",
-            localMediaNote = "Завантажену аудіодоріжку збережено для прослуховування.",
+            localMediaNote = localNote,
             durationMs = (downloaded.durationSec ?: 0L) * 1000L, updatedAtMs = System.currentTimeMillis()
         )
         withContext(NonCancellable) {

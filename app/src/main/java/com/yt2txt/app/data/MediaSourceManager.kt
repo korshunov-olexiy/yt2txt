@@ -1,10 +1,15 @@
 package com.yt2txt.app.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -165,5 +170,142 @@ class MediaSourceManager(private val context: Context) {
             out.write(content.toByteArray(Charsets.UTF_8))
             out.flush()
         } ?: throw IllegalStateException("Не вдалося зберегти файл у вибране місце.")
+    }
+
+    /**
+     * Copies a downloaded video/audio file into the device's standard Downloads directory.
+     * Uses MediaStore.Downloads on Android 10+ (API 29+) without needing legacy storage permissions.
+     */
+    suspend fun saveMediaToPublicDownloads(
+        sourceFile: File,
+        title: String,
+        mimeType: String?
+    ): String = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        if (!sourceFile.isFile || sourceFile.length() <= 0L) {
+            throw IllegalStateException("Завантажений медіафайл відсутній.")
+        }
+
+        val extFromFile = sourceFile.extension.lowercase()
+            .takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) && it != "media" }
+        val ext = extFromFile ?: extensionFromMime(mimeType) ?: "mp4"
+        val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: mimeFromExtension(ext)
+
+        val cleanBase = title
+            .substringBeforeLast(".$ext", title)
+            .replace(Regex("""[\\/:*?"<>|\r\n\t]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(80)
+            .trimEnd('.', ' ')
+            .ifBlank { "yt2txt_${System.currentTimeMillis()}" }
+        val displayName = "$cleanBase.$ext"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Не вдалося створити файл у каталозі «Завантаження».")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("Не вдалося записати файл у «Завантаження».")
+
+                currentCoroutineContext().ensureActive()
+                val done = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                displayName
+            } catch (e: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+                if (e is CancellationException) throw e
+                throw IllegalStateException("Не вдалося зберегти у «Завантаження»: ${e.message ?: e.javaClass.simpleName}", e)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val targetDir = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+                publicDir
+            } else {
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: throw IllegalStateException("Каталог «Завантаження» недоступний.")
+            }
+            targetDir.mkdirs()
+            val outFile = uniqueFileInDir(targetDir, cleanBase, ext)
+            try {
+                sourceFile.inputStream().use { input ->
+                    FileOutputStream(outFile).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+                outFile.name
+            } catch (e: Exception) {
+                outFile.delete()
+                if (e is CancellationException) throw e
+                throw IllegalStateException("Не вдалося зберегти у «Завантаження»: ${e.message ?: e.javaClass.simpleName}", e)
+            }
+        }
+    }
+
+    private fun uniqueFileInDir(dir: File, base: String, ext: String): File {
+        var candidate = File(dir, "$base.$ext")
+        var idx = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$base ($idx).$ext")
+            idx++
+        }
+        return candidate
+    }
+
+    private fun extensionFromMime(mime: String?): String? = when (mime?.lowercase()?.substringBefore(';')?.trim()) {
+        "video/mp4" -> "mp4"
+        "video/webm" -> "webm"
+        "video/x-matroska" -> "mkv"
+        "video/quicktime" -> "mov"
+        "audio/mp4", "audio/aac", "audio/x-m4a" -> "m4a"
+        "audio/mpeg", "audio/mp3" -> "mp3"
+        "audio/ogg", "audio/opus" -> "ogg"
+        "audio/webm" -> "webm"
+        "audio/wav", "audio/x-wav" -> "wav"
+        "audio/flac" -> "flac"
+        else -> null
+    }
+
+    private fun mimeFromExtension(ext: String): String = when (ext.lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "mov" -> "video/quicktime"
+        "m4a" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        "ogg", "opus" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        else -> "application/octet-stream"
     }
 }

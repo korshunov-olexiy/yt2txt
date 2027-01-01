@@ -36,7 +36,8 @@ interface MediaExtractorAdapter {
     suspend fun downloadAudio(
         url: String,
         targetDir: File,
-        onProgress: (Float?) -> Unit
+        onProgress: (Float?) -> Unit,
+        preferVideo: Boolean = false
     ): DownloadedMedia
 }
 
@@ -117,7 +118,8 @@ class YtDlpAdapter(
     override suspend fun downloadAudio(
         url: String,
         targetDir: File,
-        onProgress: (Float?) -> Unit
+        onProgress: (Float?) -> Unit,
+        preferVideo: Boolean
     ): DownloadedMedia = withContext(Dispatchers.IO) {
         ensureInitialized()
         targetDir.mkdirs()
@@ -126,13 +128,20 @@ class YtDlpAdapter(
         val workPrefix = "ytdlp_${System.currentTimeMillis()}"
         val outputTemplate = File(targetDir, "$workPrefix.%(ext)s").absolutePath
 
+        val formatSelector = if (preferVideo) {
+            // Single muxed video+audio stream (no ffmpeg merge required), with audio fallback for audio-only sites
+            "best[ext=mp4][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]/best[ext=mp4]/bestaudio[ext=m4a]/best"
+        } else {
+            // Prefer audio-only or muxed MP4 streams decodable natively by MediaCodec (no ffmpeg needed)
+            "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[ext=mp3]/bestaudio[ext=ogg]/bestaudio/best[ext=mp4]/best"
+        }
+
         val request = YoutubeDLRequest(url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
             addOption("--socket-timeout", "25")
             addOption("--max-filesize", "500M")
-            // Prefer audio-only or muxed MP4 streams decodable natively by MediaCodec (no ffmpeg needed)
-            addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[ext=mp3]/bestaudio[ext=ogg]/bestaudio/best[ext=mp4]/best")
+            addOption("-f", formatSelector)
             addOption("-o", outputTemplate)
             addOption("--print", "before_dl:YT2TXT_TITLE:%(title)s")
             addOption("--print", "before_dl:YT2TXT_DURATION:%(duration)s")
@@ -196,10 +205,23 @@ class YtDlpAdapter(
                 )
             }
 
+            val inferredMime = when (downloadedFile.extension.lowercase()) {
+                "mp4", "m4v" -> "video/mp4"
+                "webm" -> if (preferVideo) "video/webm" else "audio/webm"
+                "mkv" -> "video/x-matroska"
+                "mov" -> "video/quicktime"
+                "m4a" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "ogg", "opus" -> "audio/ogg"
+                "wav" -> "audio/wav"
+                "flac" -> "audio/flac"
+                else -> null
+            }
+
             DownloadedMedia(
                 file = downloadedFile,
                 title = title,
-                mimeType = null,
+                mimeType = inferredMime,
                 durationSec = durationSec
             )
         } catch (ce: CancellationException) {

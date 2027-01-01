@@ -1,27 +1,36 @@
 package com.yt2txt.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -46,8 +55,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yt2txt.app.asr.TranscriptSegmenter
@@ -384,6 +395,7 @@ fun PrepareUrlScreen(
     onAppendClipboard: (String) -> Unit,
     onClearInput: () -> Unit,
     onLanguageSelected: (String) -> Unit,
+    onSaveToDownloadsChange: (Boolean) -> Unit = {},
     onStartTranscribe: () -> Unit,
     onOpenLocalFileFallback: () -> Unit
 ) {
@@ -444,19 +456,104 @@ fun PrepareUrlScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onStartTranscribe,
-                    enabled = draft.inputText.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                val canStart = draft.inputText.isNotBlank()
+                val pillBg = if (canStart) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                }
+                val startFg = if (canStart) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                }
+                val dividerColor = if (canStart) {
+                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                }
+                val checkBg = when {
+                    draft.saveMediaToDownloads && canStart -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)
+                    draft.saveMediaToDownloads -> MaterialTheme.colorScheme.primaryContainer
+                    else -> androidx.compose.ui.graphics.Color.Transparent
+                }
+                val checkFg = when {
+                    canStart -> MaterialTheme.colorScheme.onPrimary
+                    draft.saveMediaToDownloads -> MaterialTheme.colorScheme.onPrimaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+
+                // Compact split "Розпізнати" button with integrated "save to Downloads" checkbox (zero extra rows!)
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = pillBg,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .height(48.dp)
                 ) {
-                    Text(
-                        text = if (validCount > 1) "Розпізнати ($validCount)" else "Розпізнати",
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(enabled = canStart, onClick = onStartTranscribe)
+                                .padding(horizontal = 10.dp)
+                        ) {
+                            Text(
+                                text = if (validCount > 1) "Розпізнати ($validCount)" else "Розпізнати",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = startFg,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 10.dp)
+                                .background(dividerColor)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .background(checkBg)
+                                .semantics {
+                                    stateDescription = if (draft.saveMediaToDownloads) {
+                                        "Також зберігати відео/аудіо в Завантаження"
+                                    } else {
+                                        "Лише розпізнавати текст"
+                                    }
+                                }
+                                .toggleable(
+                                    value = draft.saveMediaToDownloads,
+                                    role = Role.Checkbox,
+                                    onValueChange = onSaveToDownloadsChange
+                                )
+                                .padding(horizontal = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (draft.saveMediaToDownloads) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                contentDescription = "Також завантажити відео або аудіо в Завантаження",
+                                tint = checkFg,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                tint = checkFg,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Explicit user-initiated paste: appends clipboard URL(s) on a new line for easy batch entry!
@@ -467,18 +564,18 @@ fun PrepareUrlScreen(
                             onAppendClipboard(clip)
                         }
                     },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("Вставити", maxLines = 1, softWrap = false)
                 }
 
                 if (draft.inputText.isNotBlank()) {
                     IconButton(
                         onClick = onClearInput,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Очистити список посилань")
                     }
@@ -487,6 +584,7 @@ fun PrepareUrlScreen(
 
             // Live status / validation summary
             val statusError = draft.validationError ?: draft.lineErrors.firstOrNull()
+            val saveSuffix = if (draft.saveMediaToDownloads) " + збереження у «Завантаження»" else ""
             if (statusError != null) {
                 Text(
                     text = statusError,
@@ -502,18 +600,22 @@ fun PrepareUrlScreen(
                 }
                 Text(
                     text = if (validCount == 1) {
-                        "Готово 1 посилання ($kindLabel)."
+                        "Готово 1 посилання ($kindLabel)$saveSuffix."
                     } else {
-                        "Черга з $validCount посилань — будуть оброблені послідовно. Додавайте ще через Enter або «Вставити»."
+                        "Черга з $validCount посилань$saveSuffix — будуть оброблені послідовно."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             } else {
                 Text(
-                    text = "Вставте одне або кілька посилань (YouTube, TikTok, веб-відео, аудіо) — кожне з нового рядка (Enter).",
+                    text = if (draft.saveMediaToDownloads) {
+                        "Чекбокс ⬇ увімкнено: відео/аудіо також збережеться у «Завантаження». Вставте посилання через Enter."
+                    } else {
+                        "Вставте одне або кілька посилань (YouTube, TikTok, веб-відео, аудіо) — кожне з нового рядка (Enter)."
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (draft.saveMediaToDownloads) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 

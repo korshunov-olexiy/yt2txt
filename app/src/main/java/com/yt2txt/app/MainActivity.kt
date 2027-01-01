@@ -512,6 +512,7 @@ private fun DetailPaneRouter(
                 onAppendClipboard = viewModel::appendUrlFromClipboard,
                 onClearInput = viewModel::clearUrlInput,
                 onLanguageSelected = viewModel::setUrlLanguage,
+                onSaveToDownloadsChange = viewModel::setUrlSaveToDownloads,
                 onStartTranscribe = viewModel::startUrlTranscription,
                 onOpenLocalFileFallback = onOpenFilePicker
             )
