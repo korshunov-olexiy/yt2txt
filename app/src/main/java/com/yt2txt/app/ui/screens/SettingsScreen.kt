@@ -51,7 +51,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,7 +63,6 @@ import com.yt2txt.app.network.YtDlpUpdateChannel
 import com.yt2txt.app.ui.GeminiSettingsUiState
 import com.yt2txt.app.ui.YtDlpUiState
 import com.yt2txt.app.ui.components.CompactSegmentedOptionRow
-import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.TabularTimestampStyle
 import com.yt2txt.app.ui.theme.ThemePreference
 import java.text.SimpleDateFormat
@@ -76,10 +74,8 @@ import java.util.Locale
 fun SettingsScreen(
     state: GeminiSettingsUiState,
     ytDlpState: YtDlpUiState,
-    layoutMode: FoldableLayoutMode,
     themePreference: ThemePreference,
     onBack: () -> Unit,
-    onLayoutModeChange: (FoldableLayoutMode) -> Unit,
     onThemeChange: (ThemePreference) -> Unit,
     onYtDlpChannelChange: (YtDlpUpdateChannel) -> Unit,
     onUpdateYtDlp: () -> Unit,
@@ -93,22 +89,6 @@ fun SettingsScreen(
 ) {
     var showKeyPlain by rememberSaveable { mutableStateOf(false) }
     var replacingKey by rememberSaveable { mutableStateOf(false) }
-
-    val context = LocalContext.current
-    val appVersionLabel = remember(context) {
-        try {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                info.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                info.versionCode.toLong()
-            }
-            "v${info.versionName ?: "1.0.0"} ($code)"
-        } catch (_: Exception) {
-            "v1.0.0"
-        }
-    }
 
     val filteredModels = state.models.filter { m ->
         val q = state.searchQuery.trim().lowercase()
@@ -145,31 +125,7 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Compact version banner
-            item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = "YT2TXT", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "Версія $appVersionLabel",
-                            style = TabularTimestampStyle,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            // Unified compact Display & Theme card
+            // Unified compact Theme card
             item {
                 Card(
                     shape = RoundedCornerShape(12.dp),
@@ -182,18 +138,9 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Екран Pixel Fold і тема",
+                            text = "Тема оформлення",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.semantics { heading() }
-                        )
-                        CompactSegmentedOptionRow(
-                            options = listOf(
-                                FoldableLayoutMode.AUTO to "Авто",
-                                FoldableLayoutMode.COMPACT_SINGLE to "1 панель",
-                                FoldableLayoutMode.FOLD_DUAL_PANE to "2 панелі"
-                            ),
-                            selected = layoutMode,
-                            onSelect = onLayoutModeChange
                         )
                         CompactSegmentedOptionRow(
                             options = listOf(

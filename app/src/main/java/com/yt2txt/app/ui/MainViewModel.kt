@@ -21,7 +21,6 @@ import com.yt2txt.app.network.YtDlpUpdateChannel
 import com.yt2txt.app.service.AudioRecordingService
 import com.yt2txt.app.service.RecordingPhase
 import com.yt2txt.app.service.RecordingState
-import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.ThemePreference
 import com.yt2txt.app.worker.ActiveJobUiState
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +46,8 @@ enum class DetailDestination {
     PREPARE_FILE,
     PREPARE_URL,
     DOCUMENT,
-    SETTINGS_GEMINI
+    SETTINGS_GEMINI,
+    ABOUT
 }
 
 data class PrepareFileDraft(
@@ -149,11 +149,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingGeminiConsent = MutableStateFlow<PendingGeminiConsent?>(null)
     val pendingGeminiConsent: StateFlow<PendingGeminiConsent?> = _pendingGeminiConsent.asStateFlow()
-
-    private val _layoutMode = MutableStateFlow(
-        runCatching { FoldableLayoutMode.valueOf(geminiStore.getLayoutMode()) }.getOrDefault(FoldableLayoutMode.AUTO)
-    )
-    val layoutMode: StateFlow<FoldableLayoutMode> = _layoutMode.asStateFlow()
 
     private val _themePreference = MutableStateFlow(
         runCatching { ThemePreference.valueOf(geminiStore.getThemeMode()) }.getOrDefault(ThemePreference.SYSTEM)
@@ -273,11 +268,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setLayoutMode(mode: FoldableLayoutMode) {
-        _layoutMode.value = mode
-        geminiStore.setLayoutMode(mode.name)
-    }
-
     fun setThemePreference(pref: ThemePreference) {
         _themePreference.value = pref
         geminiStore.setThemeMode(pref.name)
@@ -285,6 +275,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openHome() {
         _destination.value = DetailDestination.EMPTY
+    }
+
+    fun openAbout() {
+        _destination.value = DetailDestination.ABOUT
+    }
+
+    fun closeAbout() {
+        if (_selectedDocumentId.value != null) {
+            _destination.value = DetailDestination.DOCUMENT
+        } else {
+            _destination.value = DetailDestination.EMPTY
+        }
     }
 
     fun openDocument(documentId: String) {

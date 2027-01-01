@@ -30,13 +30,12 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -78,7 +77,6 @@ import com.yt2txt.app.asr.TranscriptSegmenter
 import com.yt2txt.app.data.db.TranscriptDocumentEntity
 import com.yt2txt.app.ui.components.StatusBadge
 import com.yt2txt.app.ui.components.languageDisplayLabel
-import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.TabularTimestampStyle
 import com.yt2txt.app.worker.ActiveJobUiState
 
@@ -89,11 +87,10 @@ fun HomeListPane(
     selectedDocumentId: String?,
     searchQuery: String,
     activeJob: ActiveJobUiState,
-    layoutMode: FoldableLayoutMode,
     isDualPaneActive: Boolean,
     onSearchChange: (String) -> Unit,
-    onCycleLayoutMode: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onSelectDocument: (String) -> Unit,
     onDeleteDocument: (String) -> Unit,
     onDeleteDocuments: (Set<String>) -> Unit,
@@ -226,20 +223,16 @@ fun HomeListPane(
                                 contentDescription = if (showSearch) "Закрити пошук" else "Пошук по записах"
                             )
                         }
-                        IconButton(onClick = onCycleLayoutMode) {
-                            Icon(
-                                imageVector = if (isDualPaneActive) Icons.Default.ViewSidebar else Icons.Default.ViewAgenda,
-                                contentDescription = when (layoutMode) {
-                                    FoldableLayoutMode.AUTO -> "Режим екрана: Авто (Pixel Fold)"
-                                    FoldableLayoutMode.COMPACT_SINGLE -> "Режим екрана: Складений (одна панель)"
-                                    FoldableLayoutMode.FOLD_DUAL_PANE -> "Режим екрана: Розкладений (дві панелі)"
-                                }
-                            )
-                        }
                         IconButton(onClick = onOpenSettings) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
                                 contentDescription = "Налаштування"
+                            )
+                        }
+                        IconButton(onClick = onOpenAbout) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "Про…"
                             )
                         }
                     }
@@ -478,7 +471,7 @@ fun HomeListPane(
                 SheetActionRow(
                     icon = Icons.Default.Link,
                     title = "Вставити посилання",
-                    subtitle = "Прямий HTTPS-файл або відкрите відео з YouTube",
+                    subtitle = "YouTube, TikTok, веб-відео або прямий HTTPS-файл",
                     onClick = {
                         showNewSheet = false
                         onPasteUrl()
@@ -541,20 +534,6 @@ private fun EmptyHomeState(
         contentPadding = PaddingValues(vertical = 24.dp)
     ) {
         item {
-            Text(
-                text = "Офлайн-розшифровка мовлення",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.semantics { heading() }
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "TinyASR працює повністю на пристрої без ключа й інтернету (українська, англійська, російська). Переклад через Gemini вмикається лише за вашим запитом.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-        item {
             PrimarySourceActionCard(
                 icon = Icons.Default.Mic,
                 title = "Записати голос",
@@ -574,7 +553,7 @@ private fun EmptyHomeState(
             PrimarySourceActionCard(
                 icon = Icons.Default.Link,
                 title = "Вставити посилання",
-                description = "Прямий HTTPS медіафайл або відео YouTube",
+                description = "YouTube, TikTok, веб-відео або прямий HTTPS-файл",
                 onClick = onPasteUrl
             )
         }

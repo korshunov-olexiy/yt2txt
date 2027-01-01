@@ -48,6 +48,7 @@ import com.yt2txt.app.ui.DetailDestination
 import com.yt2txt.app.ui.ExportPayload
 import com.yt2txt.app.ui.MainViewModel
 import com.yt2txt.app.ui.UiEvent
+import com.yt2txt.app.ui.screens.AboutScreen
 import com.yt2txt.app.ui.screens.DocumentControlsLeftPane
 import com.yt2txt.app.ui.screens.DocumentDetailScreen
 import com.yt2txt.app.ui.screens.DocumentViewState
@@ -58,7 +59,6 @@ import com.yt2txt.app.ui.screens.PrepareUrlScreen
 import com.yt2txt.app.ui.screens.PrepareVoiceScreen
 import com.yt2txt.app.ui.screens.SettingsScreen
 import com.yt2txt.app.ui.screens.rememberDocumentViewState
-import com.yt2txt.app.ui.theme.FoldableLayoutMode
 import com.yt2txt.app.ui.theme.Yt2TxtTheme
 import kotlinx.coroutines.flow.map
 
@@ -139,7 +139,6 @@ private fun Yt2TxtAppRoot(
     val geminiSettings by viewModel.geminiSettings.collectAsStateWithLifecycle()
     val ytDlpState by viewModel.ytDlpState.collectAsStateWithLifecycle()
     val pendingConsent by viewModel.pendingGeminiConsent.collectAsStateWithLifecycle()
-    val layoutMode by viewModel.layoutMode.collectAsStateWithLifecycle()
     val themePref by viewModel.themePreference.collectAsStateWithLifecycle()
 
     var pendingExport by remember { mutableStateOf<ExportPayload?>(null) }
@@ -209,16 +208,10 @@ private fun Yt2TxtAppRoot(
         }
     }
 
-    // Pixel Fold 2023 adaptive dual-pane detection (inner unfolded display / Medium+Expanded or vertical hinge)
-    val hardwareSupportsDualPane = widthSizeClass == WindowWidthSizeClass.Expanded ||
+    // Automatic adaptive dual-pane detection based on screen width / foldable hinge
+    val useDualPane = widthSizeClass == WindowWidthSizeClass.Expanded ||
         widthSizeClass == WindowWidthSizeClass.Medium ||
         (foldingFeature != null && foldingFeature.orientation == FoldingFeature.Orientation.VERTICAL)
-
-    val useDualPane = when (layoutMode) {
-        FoldableLayoutMode.AUTO -> hardwareSupportsDualPane
-        FoldableLayoutMode.COMPACT_SINGLE -> false
-        FoldableLayoutMode.FOLD_DUAL_PANE -> true
-    }
 
     val documentViewState = rememberDocumentViewState(selectedDocId)
     // On unfolded Pixel Fold, when viewing a ready transcript, left pane shows document controls
@@ -233,21 +226,12 @@ private fun Yt2TxtAppRoot(
         openDocLauncher.launch(arrayOf("audio/*", "video/*"))
     }
 
-    val cycleLayoutMode = {
-        val next = when (layoutMode) {
-            FoldableLayoutMode.AUTO -> FoldableLayoutMode.FOLD_DUAL_PANE
-            FoldableLayoutMode.FOLD_DUAL_PANE -> FoldableLayoutMode.COMPACT_SINGLE
-            FoldableLayoutMode.COMPACT_SINGLE -> FoldableLayoutMode.AUTO
-        }
-        viewModel.setLayoutMode(next)
-    }
-
     if (!useDualPane && destination != DetailDestination.EMPTY) {
         BackHandler {
-            if (destination == DetailDestination.SETTINGS_GEMINI) {
-                viewModel.closeGeminiSettings()
-            } else {
-                viewModel.openHome()
+            when (destination) {
+                DetailDestination.SETTINGS_GEMINI -> viewModel.closeGeminiSettings()
+                DetailDestination.ABOUT -> viewModel.closeAbout()
+                else -> viewModel.openHome()
             }
         }
     }
@@ -290,11 +274,10 @@ private fun Yt2TxtAppRoot(
                             selectedDocumentId = selectedDocId,
                             searchQuery = searchQuery,
                             activeJob = activeJob,
-                            layoutMode = layoutMode,
                             isDualPaneActive = true,
                             onSearchChange = viewModel::setSearchQuery,
-                            onCycleLayoutMode = cycleLayoutMode,
                             onOpenSettings = { viewModel.openGeminiSettings(null) },
+                            onOpenAbout = viewModel::openAbout,
                             onSelectDocument = { id ->
                                 showLeftControlsForDoc = true
                                 viewModel.openDocument(id)
@@ -332,7 +315,6 @@ private fun Yt2TxtAppRoot(
                             prepareUrl = prepareUrl,
                             geminiSettings = geminiSettings,
                             ytDlpState = ytDlpState,
-                            layoutMode = layoutMode,
                             themePref = themePref,
                             hasMicPermission = hasMicPermission,
                             micDeniedMessage = micDeniedMessage,
@@ -355,11 +337,10 @@ private fun Yt2TxtAppRoot(
                         selectedDocumentId = selectedDocId,
                         searchQuery = searchQuery,
                         activeJob = activeJob,
-                        layoutMode = layoutMode,
                         isDualPaneActive = false,
                         onSearchChange = viewModel::setSearchQuery,
-                        onCycleLayoutMode = cycleLayoutMode,
                         onOpenSettings = { viewModel.openGeminiSettings(null) },
+                        onOpenAbout = viewModel::openAbout,
                         onSelectDocument = viewModel::openDocument,
                         onDeleteDocument = viewModel::deleteDocument,
                         onDeleteDocuments = viewModel::deleteDocuments,
@@ -386,7 +367,6 @@ private fun Yt2TxtAppRoot(
                         prepareUrl = prepareUrl,
                         geminiSettings = geminiSettings,
                         ytDlpState = ytDlpState,
-                        layoutMode = layoutMode,
                         themePref = themePref,
                         hasMicPermission = hasMicPermission,
                         micDeniedMessage = micDeniedMessage,
@@ -434,7 +414,6 @@ private fun DetailPaneRouter(
     prepareUrl: com.yt2txt.app.ui.PrepareUrlDraft,
     geminiSettings: com.yt2txt.app.ui.GeminiSettingsUiState,
     ytDlpState: com.yt2txt.app.ui.YtDlpUiState,
-    layoutMode: FoldableLayoutMode,
     themePref: com.yt2txt.app.ui.theme.ThemePreference,
     hasMicPermission: Boolean,
     micDeniedMessage: String?,
@@ -527,10 +506,8 @@ private fun DetailPaneRouter(
             SettingsScreen(
                 state = geminiSettings,
                 ytDlpState = ytDlpState,
-                layoutMode = layoutMode,
                 themePreference = themePref,
                 onBack = viewModel::closeGeminiSettings,
-                onLayoutModeChange = viewModel::setLayoutMode,
                 onThemeChange = viewModel::setThemePreference,
                 onYtDlpChannelChange = viewModel::setYtDlpChannel,
                 onUpdateYtDlp = viewModel::updateYtDlp,
@@ -542,6 +519,9 @@ private fun DetailPaneRouter(
                 onDataConsentChange = viewModel::setDataConsentAccepted,
                 onFreeTierConfirmedChange = viewModel::setFreeTierConfirmedInSession
             )
+        }
+        DetailDestination.ABOUT -> {
+            AboutScreen(onBack = viewModel::closeAbout)
         }
     }
 }
