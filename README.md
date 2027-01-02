@@ -2,6 +2,28 @@
 
 YT2TXT розпізнає голос із мікрофона та локальні аудіо- й відеофайли (WAV, MP3, M4A/AAC, MP4, WebM/Opus) на самому пристрої. Для цього не потрібні інтернет, обліковий запис і ключ API. Інтернет потрібен для завантаження медіа, оновлення yt-dlp і запитів Gemini.
 
+## Відеодемонстрація
+
+[![YT2TXT на Android — від двох посилань YouTube до тексту, конспекту й перекладу в Gemini](docs/yt2txt.gif)](docs/yt2txt.mp4)
+
+[Переглянути відео у форматі MP4](docs/yt2txt.mp4) · 51 с · без звуку · YT2TXT 1.0.25
+
+Застосунок по черзі розпізнає два відео з YouTube. Натискання фрази запускає аудіо з відповідної секунди. З 00:25 показано, як створити конспект і переклад українською в Gemini та вибрати формат експорту. TinyASR працює на телефоні. Gemini отримує текст через інтернет лише за вашим запитом.
+
+<details>
+<summary>Відео з демонстрації та відкриті приклади для перевірки</summary>
+
+У демонстрації використано [Voice Recognition](https://youtu.be/7RHG_XiQ0ck) і [Video Captions](https://youtu.be/iWO5N3n1DXU) із серії [Web Accessibility Perspectives](https://www.w3.org/WAI/perspective-videos/) від W3C WAI.
+
+Для власного тесту скопіюйте обидві адреси в поле «Вставити посилання», залишивши кожну на окремому рядку. Це два англомовні відео із серії *A Wiki Minute* від Wikimedia Foundation за ліцензією [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+
+```text
+https://upload.wikimedia.org/wikipedia/commons/a/a5/How_can_you_join_the_Wikimedia_free_knowledge_movement_%E2%80%93_A_WIKI_MINUTE_16-9.webm
+https://upload.wikimedia.org/wikipedia/commons/e/e4/Does_the_content_on_Wikipedia_reflect_the_world%E2%80%99s_diversity_%E2%80%93_A_WIKI_MINUTE_16-9.webm
+```
+
+</details>
+
 ## Основні можливості
 
 - **Вбудований TinyASR (`c2e03f26442ab2e4b9e14c3919a85eede2f86d84`)** — єдиний рушій розпізнавання (українська `uk`, англійська `en`, російська `ru`, одна мова на запис), скомпільований із Rust `c-api` у нативну JNI-бібліотеку `arm64-v8a` із 16 КБ вирівнюванням сторінок.
